@@ -342,7 +342,9 @@ impl PlaylistApp {
             }
         }
         if shown == 0 {
-            out.push_str("\n\nNoch keine Ordner angehakt.\nLinks Ordner auswählen – hier steht dann der Anfang der Datei.");
+            out.push_str(
+                "\n\nNoch keine Ordner angehakt.\nLinks Ordner auswählen –\nhier steht dann der Anfang der Datei.",
+            );
         }
         out
     }
@@ -769,11 +771,40 @@ impl eframe::App for PlaylistApp {
                 });
             });
 
-        // ------------------------------------------------------- Hauptbereich
+        // -------------------------------------------------------
+        // Hauptbereich: zwei Karten mit ziehbarem Splitter dazwischen.
+        // `left_ratio` (gespeichert) bestimmt die Breite der linken
+        // Karte; beide Karten behalten ihre Mindestbreiten.
+        // -------------------------------------------------------
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.columns(2, |columns| {
+            let splitter_width = 10.0;
+            let total_width = ui.available_width();
+            let total_height = ui.available_height();
+            let usable_width = (total_width - splitter_width).max(200.0);
+
+            let min_left_width = 280.0;
+            let min_right_width = 340.0;
+            let min_ratio = min_left_width / usable_width;
+            let max_ratio = ((usable_width - min_right_width) / usable_width).max(min_ratio);
+            let left_ratio = if max_ratio > min_ratio {
+                self.settings.left_ratio.clamp(min_ratio, max_ratio)
+            } else {
+                0.5
+            };
+            let left_width = usable_width * left_ratio;
+            let right_width = usable_width - left_width;
+
+            ui.horizontal(|ui| {
+                // Abstände setzen wir selbst (Splitter hat eigene Breite).
+                ui.spacing_mut().item_spacing.x = 0.0;
+
                 // ---- Links: Suche + Checkbox-Liste (wie im Sketch) ----
-                columns[0].vertical(|ui| {
+                // Vertikale Ausrichtung innerhalb der Kartenfläche
+                // (die horizontale gehört nur zum Splitter-Layout).
+                ui.allocate_ui_with_layout(
+                    egui::vec2(left_width, total_height),
+                    egui::Layout::top_down_justified(egui::Align::LEFT),
+                    |ui| {
                     // Beide Karten auf die volle Höhe des Hauptbereichs
                     // strecken, damit ihre Rahmen unten bündig enden.
                     // Abzuziehen sind nur der obere und untere Rand (je
@@ -886,8 +917,65 @@ impl eframe::App for PlaylistApp {
                     });
                 });
 
+                // ---- Splitter: schmale, ziehbare Trennlinie ----
+                // Der Bereich ist 10 Punkte breit, gezeichnet wird
+                // eine Linie in der Mitte. Ziehen verändert das
+                // Breitenverhältnis; nach dem Loslassen wird es
+                // gespeichert (nächster Start übernimmt es wieder).
+                let (splitter_rect, splitter_response) = ui.allocate_exact_size(
+                    egui::vec2(splitter_width, total_height),
+                    egui::Sense::drag(),
+                );
+                let splitter_response =
+                    splitter_response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+                let splitter_active =
+                    splitter_response.dragged() || splitter_response.hovered();
+                let line_color = if splitter_active {
+                    accent()
+                } else if dark {
+                    Color32::from_gray(90)
+                } else {
+                    Color32::from_gray(190)
+                };
+                let center_x = splitter_rect.center().x;
+                let painter = ui.painter();
+                painter.line_segment(
+                    [
+                        egui::pos2(center_x, splitter_rect.top() + 6.0),
+                        egui::pos2(center_x, splitter_rect.bottom() - 6.0),
+                    ],
+                    Stroke::new(
+                        if splitter_active { 2.0_f32 } else { 1.0_f32 },
+                        line_color,
+                    ),
+                );
+                // Drei kleine Griffpunkte in der Mitte der Linie.
+                for dy in [-10.0, 0.0, 10.0] {
+                    painter.circle_filled(
+                        egui::pos2(center_x, splitter_rect.center().y + dy),
+                        1.6,
+                        line_color,
+                    );
+                }
+                if splitter_response.dragged() {
+                    let delta_x = splitter_response.drag_delta().x;
+                    let max_left =
+                        (usable_width - min_right_width).max(min_left_width);
+                    let new_left = (left_width + delta_x).clamp(min_left_width, max_left);
+                    self.settings.left_ratio = new_left / usable_width;
+                }
+                if splitter_response.drag_stopped() {
+                    let _ = self.persist_fields();
+                }
+                let _ = splitter_response
+                    .on_hover_text("Splitter – Breite der beiden Karten ziehen");
+
                 // ---- Rechts: Zwischenpfad, Zielpfad, Titel, Generieren ----
-                columns[1].vertical(|ui| {
+                // Wie links: vertikale Ausrichtung in der Karte.
+                ui.allocate_ui_with_layout(
+                    egui::vec2(right_width, total_height),
+                    egui::Layout::top_down_justified(egui::Align::LEFT),
+                    |ui| {
                     // Gleiche Kartenhöhe wie links, damit die unteren
                     // Rahmen beider Karten auf einer Linie liegen.
                     let card_height = (ui.available_height() - 20.0).max(160.0);
@@ -960,30 +1048,64 @@ impl eframe::App for PlaylistApp {
                         small_label(ui, "VORSCHAU (ANFANG DER DATEI)", muted);
 
                         // Die Vorschau darf die gesamte restliche
-                        // Kartenhöhe nutzen. Reserviert wird nur der
-                        // Platz für den Generieren-Button darunter
-                        // (Button: ca. 40 Punkte + Abstand).
-                        // Aus der Höhe ergibt sich die Zeilenzahl
-                        // (Monospace-Zeile ist rund 17 Punkte hoch).
+                        // Kartenhöhe nutzen und wächst immer bis zum
+                        // Generieren-Button. Reserviert wird nur der
+                        // Platz für den Button darunter (ca. 40 Punkte
+                        // + Abstand). Die dunkle Fläche bekommt dafür
+                        // eine Mindesthöhe in Scrollbereichshöhe –
+                        // so ist sie unabhängig von der Zeilenzahl
+                        // immer vollständig ausgefüllt.
                         let button_reserve = 50.0;
                         let preview_height =
                             (ui.available_height() - button_reserve).max(96.0);
-                        let preview_rows =
-                            ((preview_height / 17.0).floor() as usize).max(4);
 
-                        let mut preview_owned = preview.clone();
+                        let preview_frame = egui::Frame {
+                            fill: ui.visuals().extreme_bg_color,
+                            rounding: Rounding::same(2.0),
+                            inner_margin: egui::Margin::same(8.0),
+                            stroke: ui.visuals().window_stroke,
+                            shadow: Shadow::NONE,
+                            ..Default::default()
+                        };
+                        // Breite *vor* dem Scrollbereich merken: Innen
+                        // wäre sie (zu) groß/unendlich, die Vorschau
+                        // würde dann nicht umbrechen, sondern abgeschnitten.
+                        let preview_outer_width = ui.available_width();
                         egui::ScrollArea::vertical()
                             .id_salt("preview")
                             .max_height(preview_height)
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                ui.add(
-                                    egui::TextEdit::multiline(&mut preview_owned)
-                                        .desired_rows(preview_rows)
-                                        .desired_width(f32::INFINITY)
-                                        .font(egui::TextStyle::Monospace)
-                                        .interactive(false),
-                                );
+                                preview_frame.show(ui, |ui| {
+                                    // Fester Platzblock in Kartenbreite
+                                    // (abzüglich Rahmenränder und Platz für
+                                    // die Bildlaufleiste): Nur so ist die
+                                    // Umbruchbreite sicher bekannt, lange
+                                    // Zeilen umbrechen statt abgeschnitten
+                                    // zu werden. Die Höhe ist die nutzbare
+                                    // Scrollbereichshöhe minus Rahmenränder.
+                                    let label_width =
+                                        (preview_outer_width - 16.0 - 14.0).max(50.0);
+                                    let label_height =
+                                        (preview_height - 16.0).max(40.0);
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(label_width, label_height),
+                                        egui::Layout::top_down_justified(egui::Align::LEFT),
+                                        |ui| {
+                                            // Mindesthöhe des Platzblocks:
+                                            // Ohne sie schrumpft die Fläche
+                                            // auf die Texthöhe zusammen.
+                                            ui.set_min_height(label_height);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(preview.clone())
+                                                        .font(egui::FontId::monospace(12.0)),
+                                                )
+                                                .wrap(),
+                                            );
+                                        },
+                                    );
+                                });
                             });
 
                         ui.add_space(10.0);

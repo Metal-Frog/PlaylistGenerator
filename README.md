@@ -29,15 +29,19 @@ cargo build --release # fertige EXE unter target\release\
 
 ## So bedient sie sich
 
-1. **Links** steht die Liste der Musikordner mit Checkboxen. Das
-   Textfeld darüber **filtert** die Liste (Groß-/Kleinschreibung egal).
-   „Alle sichtbaren / Keine sichtbaren / Umkehren“ wirken auf die
-   gerade angezeigte (gefilterte) Liste, „↻ Neu laden“ liest die
-   Bibliothek erneut ein.
+1. **Links** steht der Ordnerbaum mit Checkboxen: Elternordner werden
+   angezeigt, ihre Unterordner eingerückt darunter (inkl. Jahreszahl).
+   Ein Haken am Elternordner schaltet alle Unterordner mit ein bzw. aus
+   (teilweise Auswahl zeigt einen Strich im Häkchen). Das Textfeld
+   darüber **filtert** die Liste (Groß-/Kleinschreibung egal, findet
+   auch über die Jahreszahl im Ordnernamen). „Alle sichtbaren /
+   Keine sichtbaren / Umkehren“ wirken auf die gerade angezeigte
+   (gefilterte) Liste, „↻ Neu laden“ liest die Bibliothek erneut ein.
+   Die **Trennlinie zwischen linker und rechter Karte** lässt sich per
+   Maus ziehen – die Breite wird gespeichert.
 2. **Zwischenpfad** (optional): wird jedem relativen Pfad vorangestellt,
-   z. B. aus `Balance Of Power - Fresh From The Abyss\01 - ….mp3` wird
-   `zwischenpfad\Balance Of Power - Fresh From The Abyss\01 - ….mp3`.
-   Leer lassen = Pfad beginnt direkt mit dem Albumordner.
+   z. B. `zwischenpfad\Balance Of Power\2024 - Balance Of Power - Fresh From The Abyss\01 - ….mp3`.
+   Leer lassen = Pfad beginnt direkt mit dem obersten Ordnernamen.
 3. **Zielpfad**: Ordner, in den die `.m3u` geschrieben wird. Der
    **„…“-Button** öffnet die Ordnerauswahl.
 4. **Playlisttitel**: Name der Datei. Die Endung **`.m3u` wird
@@ -63,52 +67,51 @@ Jeder solche Ordner wird ein Eintrag:
 | In der Bibliothek | In der Liste |
 |---|---|
 | `About A Mile - About A Mile (2014)\01 - …mp3` (keine Unterordner) | `About A Mile - About A Mile (2014)` |
-| `Balance Of Power\2024 - Balance Of Power - Fresh From The Abyss\…` | `Balance Of Power - Fresh From The Abyss` |
-| `Balance Of Power\1997 - Balance Of Power - When The World Falls Down\…` | `Balance Of Power - When The World Falls Down` |
+| `Balance Of Power\2024 - Balance Of Power - Fresh From The Abyss\…` | `Balance Of Power` (Elternordner, fett) mit eingerücktem Kind `2024 - Balance Of Power - Fresh From The Abyss` |
+| `Balance Of Power\1997 - Balance Of Power - When The World Falls Down\…` | ebenso: Eltern `Balance Of Power`, Kind mit Jahreszahl |
 
 Das heißt:
 
-- **Ohne Unterordner** wird der Ordner selbst angezeigt.
-- **Mit Unterordnern** werden stattdessen diese Unterordner angezeigt –
-  bei `Jahr - Künstler - Album` ohne die führende Jahreszahl.
-- Die Suche findet auch über den echten Ordnernamen, also auch über
-  die Jahreszahl (z. B. `2024`).
+- **Jeder Ordner mit Musik in seinem Unterbaum** wird ein Knoten –
+  Elternordner erscheinen (fett), ihre Unterordner eingerückt darunter.
+  Die **Jahreszahl im Ordnernamen bleibt erhalten**.
+- Ein Häkchen am Elternordner schaltet alle Nachfahren ein/aus; ist nur
+  ein Teil ausgewählt, zeigt das Häkchen einen Strich (teilweise).
+- Die Suche findet über den Namen und den vollen relativen Pfad, also
+  auch über die Jahreszahl (z. B. `2024`).
 
 Ergänzungen für verschachtelte Sonderfälle derselben Idee:
 
-- **Drei Ebenen** wie `_Christmas\ChristianRock\<Album>` werden bis zum
-  Album-Ordner aufgelöst (statt nur „ChristianRock“ anzuzeigen, der
-  keine Dateien enthielte).
+- **Mehrere Ebenen** wie `_Christmas\ChristianRock\<Album>` erscheinen
+  als echte Baumkette (Eltern → Kind → Album).
 - **`CD1`/`CD2`-Unterordner** (Doppel-CDs) werden keine eigenen
-  Einträge – sie gehören zum Album und stehen als `Album\CD1\Datei.mp3`
-  in der Playlist.
-- **Gemischte Ordner** (lose Dateien plus Serien-Unterordner, z. B.
-  `_Podcasts`) bekommen einen Eintrag für die losen Dateien plus je
-  Eintrag einen für die Unterordner.
+  Einträge – sie gehören zum Album darüber und stehen als
+  `Album\CD1\Datei.mp3` in der Playlist.
+- **Gemischte Ordner** (lose Dateien plus Unterordner, z. B.
+  `_Podcasts`) behalten ihre eigenen Dateien und zeigen ihre
+  Unterordner zusätzlich als Kinder.
 - **Ordner ohne Musik** (z. B. `Covers`) tauchen gar nicht auf.
 
 ## Was in der `.m3u` steht
 
 Pro Audiodatei der angehakten Ordner eine Zeile, relativ, mit
-Backslashes. Der Albumteil ist der **Anzeigename** (also ohne
-Jahreszahl), genau wie in der Liste:
+Backslashes. Die Zeile enthält die **volle Ordnerhierarchie inkl.
+Jahreszahl**, genau wie in der Bibliothek:
 
 ```text
 #EXTM3U
-zwischenpfad\Balance Of Power - Fresh From The Abyss\01 - Last Man Down - Fresh From The Abyss - Balance Of Power.mp3
-zwischenpfad\Balance Of Power - Fresh From The Abyss\02 - Never Be Here Again - Fresh From The Abyss - Balance Of Power.mp3
+zwischenpfad\Balance Of Power\2024 - Balance Of Power - Fresh From The Abyss\01 - Last Man Down - Fresh From The Abyss - Balance Of Power.mp3
+zwischenpfad\Balance Of Power\2024 - Balance Of Power - Fresh From The Abyss\02 - Never Be Here Again - Fresh From The Abyss - Balance Of Power.mp3
 ```
 
-Ohne Zwischenpfad beginnt die Zeile direkt mit dem Albumordner.
-Die Reihenfolge der Dateien ist alphabetisch nach Dateiname (passt zu
-den `01 -`, `02 -`-Nummern), die der Ordner folgt der Bibliothek.
+Ohne Zwischenpfad beginnt die Zeile direkt mit dem obersten
+Ordnernamen. Die Reihenfolge der Dateien ist alphabetisch nach
+Dateiname (passt zu den `01 -`, `02 -`-Nummern), die der Ordner folgt
+der Bibliothek.
 
 > **Wichtig:** Die Pfade sind relativ zum Speicherort der Playlist und
-> benutzen die Albumordner *ohne* Jahreszahl. Das passt zu einer
-> kopierten Musiksammlung, deren Ordner so aufgebaut sind (z. B.
-> `zwischenpfad\Album\Dateien`). Wenn deine Sammlung an anderer Stelle
-> die Jahres-Ordnernamen benutzt, sag Bescheid – dann wird der echte
-> Ordnername (`2024 - …`) in die Pfade geschrieben.
+> bilden die echte Bibliotheksstruktur ab (inkl. `2024 - …`). Lege die
+> Playlist also dorthin, wo diese Struktur relativ passt.
 
 ## Einstellungen
 
@@ -118,9 +121,12 @@ Gespeichert unter:
 %LOCALAPPDATA%\PlaylistGenerator\settings.json
 ```
 
-mit `library_path`, `theme` (`dark`/`light`) sowie zuletzt benutztem
-`target_dir` und `middle_path`. Fensterposition und -größe merkt sich
-eframe selbst.
+mit `library_path`, `theme` (`dark`/`light`), zuletzt benutztem
+`target_dir`, `middle_path` und `playlist_title`, der per Splitter
+eingestellten Kartenbreite (`left_ratio`) sowie Fensterposition und
+-größe (`window_x/y/width/height`) – alles wird beim nächsten Start
+wiederhergestellt. In den Einstellungen schließt die **Escape-Taste**
+das Fenster wie „Abbrechen“.
 
 ## Projektstruktur
 

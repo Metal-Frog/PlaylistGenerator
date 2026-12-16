@@ -26,7 +26,7 @@ pub const AUDIO_EXTENSIONS: &[&str] = &[
 // ---------------------------------------------------------------------------
 
 /// Alle dauerhaft gespeicherten Werte der App.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub library_path: PathBuf,
     /// `true` = dunkles Design, `false` = helles Design.
@@ -42,6 +42,9 @@ pub struct Settings {
     pub window_y: Option<i32>,
     pub window_width: Option<u32>,
     pub window_height: Option<u32>,
+    /// Breitenverhältnis der linken Karte (0.5 = Karten halbieren).
+    /// Wird mit dem Splitter zwischen den Karten eingestellt.
+    pub left_ratio: f32,
 }
 
 impl Default for Settings {
@@ -56,6 +59,7 @@ impl Default for Settings {
             window_y: None,
             window_width: None,
             window_height: None,
+            left_ratio: 0.5,
         }
     }
 }
@@ -119,6 +123,14 @@ pub fn load_settings_at(path: &Path) -> Settings {
         .get("window_height")
         .and_then(|v| v.as_u64())
         .map(|n| n as u32);
+
+    // Splitter-Verhältnis zwischen den Karten (falls vorhanden und
+    // plausibel; die Oberfläche begrenzt zusätzlich auf Mindestbreiten).
+    if let Some(ratio) = value.get("left_ratio").and_then(|v| v.as_f64()) {
+        if ratio.is_finite() {
+            settings.left_ratio = (ratio as f32).clamp(0.2, 0.8);
+        }
+    }
     settings
 }
 
@@ -146,6 +158,7 @@ pub fn save_settings_at(path: &Path, settings: &Settings) -> Result<(), String> 
         "window_y": settings.window_y,
         "window_width": settings.window_width,
         "window_height": settings.window_height,
+        "left_ratio": settings.left_ratio as f64,
     });
     let text = serde_json::to_string_pretty(&value)
         .map_err(|e| format!("Einstellungen konnten nicht gelesen werden: {e}"))?;
@@ -984,6 +997,7 @@ mod tests {
         assert_eq!(loaded.library_path, PathBuf::from(DEFAULT_LIBRARY_PATH));
         assert!(loaded.dark);
         assert_eq!(loaded.playlist_title, "");
+        assert_eq!(loaded.left_ratio, 0.5);
 
         let settings = Settings {
             library_path: PathBuf::from(r"D:\Musik"),
@@ -995,6 +1009,7 @@ mod tests {
             window_y: Some(-40),
             window_width: Some(1100),
             window_height: Some(750),
+            left_ratio: 0.62,
         };
         save_settings_at(&path, &settings).expect("Speichern");
         assert_eq!(load_settings_at(&path), settings);
