@@ -1079,7 +1079,12 @@ impl eframe::App for PlaylistApp {
                         // eine Mindesthöhe in Scrollbereichshöhe –
                         // so ist sie unabhängig von der Zeilenzahl
                         // immer vollständig ausgefüllt.
-                        let button_reserve = 50.0;
+                        // Reserviert wird etwas mehr als die reine
+                        // Button-Mindest Höhe: Text (17 pt) plus Padding
+                        // macht den Button geringfügig höher als 40 Punkte.
+                        // Mit der Extra-Reserve bleibt die rechte Karte
+                        // exakt so hoch wie die linke (Rahmen bündig).
+                        let button_reserve = 58.0;
                         let preview_height =
                             (ui.available_height() - button_reserve).max(96.0);
 
