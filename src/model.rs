@@ -17,8 +17,8 @@ pub const DEFAULT_LIBRARY_PATH: &str = r"\\kelpinas2\music";
 
 /// Datei-Endungen, die als Musikdatei gelten (ohne Punkt, klein).
 pub const AUDIO_EXTENSIONS: &[&str] = &[
-    "mp3", "flac", "wma", "m4a", "aac", "ogg", "oga", "opus", "wav", "aiff", "aif", "ape",
-    "mpc", "wv", "mka",
+    "mp3", "flac", "wma", "m4a", "aac", "ogg", "oga", "opus", "wav", "aiff", "aif", "ape", "mpc",
+    "wv", "mka",
 ];
 
 // ---------------------------------------------------------------------------
@@ -63,9 +63,9 @@ impl Default for Settings {
 /// Speicherort: `%LOCALAPPDATA%\PlaylistGenerator\settings.json`.
 pub fn settings_path() -> PathBuf {
     match std::env::var_os("LOCALAPPDATA") {
-        Some(base) if !base.is_empty() => {
-            PathBuf::from(base).join("PlaylistGenerator").join("settings.json")
-        }
+        Some(base) if !base.is_empty() => PathBuf::from(base)
+            .join("PlaylistGenerator")
+            .join("settings.json"),
         _ => PathBuf::from("settings.json"),
     }
 }
@@ -73,7 +73,11 @@ pub fn settings_path() -> PathBuf {
 /// Einstellungen lesen; fehlende/ungültige Werte fallen einzeln auf die
 /// Standardwerte zurück.
 pub fn load_settings_at(path: &Path) -> Settings {
+    // Mit Standardwerten starten, dann wird die Datei Feld für Feld
+    // darübergelegt – so bleibt die App auch bei fehlender oder
+    // unvollständiger Datei startfähig.
     let mut settings = Settings::default();
+
     let Ok(text) = fs::read_to_string(path) else {
         return settings;
     };
@@ -97,8 +101,16 @@ pub fn load_settings_at(path: &Path) -> Settings {
     if let Some(s) = value.get("playlist_title").and_then(|v| v.as_str()) {
         settings.playlist_title = s.to_string();
     }
-    settings.window_x = value.get("window_x").and_then(|v| v.as_i64()).map(|n| n as i32);
-    settings.window_y = value.get("window_y").and_then(|v| v.as_i64()).map(|n| n as i32);
+    // Fenstergeometrie (optional; fehlt sie, bleibt es bei `None`
+    // und das Fenster öffnet an der Standardposition).
+    settings.window_x = value
+        .get("window_x")
+        .and_then(|v| v.as_i64())
+        .map(|n| n as i32);
+    settings.window_y = value
+        .get("window_y")
+        .and_then(|v| v.as_i64())
+        .map(|n| n as i32);
     settings.window_width = value
         .get("window_width")
         .and_then(|v| v.as_u64())
@@ -115,7 +127,11 @@ pub fn load_settings() -> Settings {
 }
 
 /// Einstellungen als JSON schreiben (Ordner wird bei Bedarf angelegt).
+///
+/// Geschrieben werden alle Werte – auch die Fenstergeometrie – damit
+/// beim nächsten Start alles wieder so ist wie beim Schließen.
 pub fn save_settings_at(path: &Path, settings: &Settings) -> Result<(), String> {
+    // Zielordner (z. B. `%LOCALAPPDATA%\PlaylistGenerator`) anlegen.
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Einstellungsordner konnte nicht erstellt werden: {e}"))?;
@@ -191,7 +207,12 @@ pub struct FolderEntry {
 impl FolderEntry {
     /// Eigene Dateien plus alle Dateien darunter.
     pub fn total_track_count(&self) -> usize {
-        self.tracks.len() + self.children.iter().map(|c| c.total_track_count()).sum::<usize>()
+        self.tracks.len()
+            + self
+                .children
+                .iter()
+                .map(|c| c.total_track_count())
+                .sum::<usize>()
     }
 
     /// Dateien, deren Haken (an diesem bzw. einem darunterliegenden
@@ -288,9 +309,7 @@ pub fn count_selected_tracks(entries: &[FolderEntry]) -> usize {
 pub fn count_selected_own(entries: &[FolderEntry]) -> usize {
     entries
         .iter()
-        .map(|e| {
-            usize::from(e.selected && !e.tracks.is_empty()) + count_selected_own(&e.children)
-        })
+        .map(|e| usize::from(e.selected && !e.tracks.is_empty()) + count_selected_own(&e.children))
         .sum()
 }
 
@@ -325,8 +344,7 @@ pub fn matches_filter(entry: &FolderEntry, query: &str) -> bool {
     if q.is_empty() {
         return true;
     }
-    entry.folder_name.to_lowercase().contains(&q)
-        || entry.rel_path.to_lowercase().contains(&q)
+    entry.folder_name.to_lowercase().contains(&q) || entry.rel_path.to_lowercase().contains(&q)
 }
 
 /// Nach einem Neu-Einlesen die Haken der alten Einträge wiederherstellen
@@ -353,16 +371,30 @@ pub fn collect_selection(entries: &[FolderEntry], out: &mut HashMap<PathBuf, boo
 // ---------------------------------------------------------------------------
 
 /// Knoten des gelesenen Ordnerbaums (nur Name und direkte Musikdateien).
+///
+/// Das ist die rohe Lesestruktur vom Dateisystem; daraus wird
+/// anschließend der Baum für die Auswahlliste (`FolderEntry`) gebaut.
 #[derive(Debug)]
 struct DirNode {
+    /// Ordnername (nur der letzte Pfadteil).
     name: String,
+    /// Voller Pfad des Ordners.
     path: PathBuf,
+    /// Audiodateinamen, die direkt in diesem Ordner liegen.
     direct_files: Vec<String>,
+    /// Alle (nicht übersprungenen) Unterordner.
     children: Vec<DirNode>,
+    /// `true`, wenn irgendwo unter diesem Ordner Musik liegt.
     has_audio_subtree: bool,
 }
 
+/// Liest einen Ordner rekursiv als `DirNode`-Baum.
+///
+/// Pro Ordner werden nur die direkten Audiodateien und die
+/// Unterordner festgehalten; versteckte Ordner (Beginn mit `.`)
+/// sowie die Windows-Systemordner werden übersprungen.
 fn build_dir_node(dir: &Path) -> DirNode {
+    // Anzeigename = letzter Pfadteil (Fallback: ganzer Pfad).
     let name = dir
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -379,6 +411,8 @@ fn build_dir_node(dir: &Path) -> DirNode {
             };
             if file_type.is_dir() {
                 let dir_name = entry.file_name().to_string_lossy().to_string();
+
+                // Versteckte und Windows-Systemordner nicht mitlesen.
                 if dir_name.starts_with('.')
                     || dir_name.eq_ignore_ascii_case("$RECYCLE.BIN")
                     || dir_name.eq_ignore_ascii_case("System Volume Information")
@@ -392,14 +426,32 @@ fn build_dir_node(dir: &Path) -> DirNode {
         }
     }
 
-    direct_files.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+    // Dateien und Ordner für eine ruhige, vorhersehbare Anzeige
+    // alphabetisch sortieren (ohne Groß-/Kleinschreibung).
+    direct_files.sort_by(|a, b| {
+        a.to_lowercase()
+            .cmp(&b.to_lowercase())
+            .then_with(|| a.cmp(b))
+    });
     subdirs.sort_by(|a, b| {
-        let an = a.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-        let bn = b.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        let an = a
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase();
+        let bn = b
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase();
         an.cmp(&bn)
     });
 
+    // Rekursiv in die Unterordner absteigen.
     let children: Vec<DirNode> = subdirs.iter().map(|p| build_dir_node(p)).collect();
+
+    // Liegt hier oder darunter überhaupt Musik? (Steuert später,
+    // welche Ordner in der Liste erscheinen.)
     let has_audio_subtree =
         !direct_files.is_empty() || children.iter().any(|c| c.has_audio_subtree);
 
@@ -415,12 +467,15 @@ fn build_dir_node(dir: &Path) -> DirNode {
 /// Alle Audiodateien unter `node` einsammeln. `prefix` ist der Pfad relativ
 /// zum Albumordner (z. B. `CD1`), der in der Playlist mit ausgegeben wird.
 fn collect_tracks(node: &DirNode, prefix: &str, out: &mut Vec<TrackFile>) {
+    // Eigene Dateien bekommen den bisherigen Unterpfad (z. B. `CD1`).
     for file_name in &node.direct_files {
         out.push(TrackFile {
             file_name: file_name.clone(),
             sub_path: prefix.to_string(),
         });
     }
+    // Dann rekursiv in die Unterordner – ihr Name verlängert den
+    // Unterpfad (`CD1`, darin ggf. weitere Ebenen).
     for child in &node.children {
         if !child.has_audio_subtree {
             continue;
@@ -445,12 +500,16 @@ fn collect_tracks(node: &DirNode, prefix: &str, out: &mut Vec<TrackFile>) {
 ///   lose Dateien plus Serien-Unterordner).
 /// - Unterordner ohne jede Musik (z. B. `Covers`) erzeugen nichts.
 fn build_entry(node: &DirNode, parent_rel: &str, depth: usize) -> Option<FolderEntry> {
+    // Relativer Pfad ab der obersten Ebene (wird später in der
+    // `.m3u` ausgegeben, inkl. Jahreszahl im Ordnernamen).
     let rel_path = if parent_rel.is_empty() {
         node.name.clone()
     } else {
         format!("{parent_rel}\\{}", node.name)
     };
 
+    // CD-/Disc-Unterordner (`CD1`, `Disc 2`, …) gehören zum Album
+    // darüber und werden keine eigenen Listeneinträge.
     let disc_children: Vec<&DirNode> = node
         .children
         .iter()
@@ -474,6 +533,7 @@ fn build_entry(node: &DirNode, parent_rel: &str, depth: usize) -> Option<FolderE
         });
     }
 
+    // Alle übrigen Unterordner mit Musik werden eingerückte Kinder.
     let mut children: Vec<FolderEntry> = Vec::new();
     for child in node
         .children
@@ -485,6 +545,7 @@ fn build_entry(node: &DirNode, parent_rel: &str, depth: usize) -> Option<FolderE
         }
     }
 
+    // Weder eigene Dateien noch Kinder: Nichts anzeigen.
     if tracks.is_empty() && children.is_empty() {
         return None;
     }
@@ -505,6 +566,8 @@ fn build_entry(node: &DirNode, parent_rel: &str, depth: usize) -> Option<FolderE
 /// darunter die Unterordner alphabetisch (Jahreszahl-Ordner also
 /// chronologisch).
 pub fn scan_library(root: &Path) -> Result<Vec<FolderEntry>, String> {
+    // Erst prüfen, ob die Bibliothek überhaupt erreichbar ist –
+    // klare Fehlermeldungen für die Statuszeile statt leerer Liste.
     if !root.exists() {
         return Err(format!(
             "Musikbibliothek nicht gefunden: {}",
@@ -517,9 +580,15 @@ pub fn scan_library(root: &Path) -> Result<Vec<FolderEntry>, String> {
             root.display()
         ));
     }
-    fs::read_dir(root)
-        .map_err(|e| format!("Musikbibliothek kann nicht gelesen werden ({}): {e}", root.display()))?;
+    fs::read_dir(root).map_err(|e| {
+        format!(
+            "Musikbibliothek kann nicht gelesen werden ({}): {e}",
+            root.display()
+        )
+    })?;
 
+    // Ordnerbaum lesen und die oberste Ebene als Listeneinträge
+    // übernehmen (ihre Unterordner entstehen rekursiv darunter).
     let root_node = build_dir_node(root);
     let mut entries = Vec::new();
     for child in root_node.children.iter().filter(|c| c.has_audio_subtree) {
@@ -557,9 +626,7 @@ pub fn playlist_filename(title_input: &str) -> Result<String, String> {
     let sanitized: String = trimmed
         .chars()
         .map(|c| {
-            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
-                || c.is_control()
-            {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
                 '-'
             } else {
                 c
@@ -673,12 +740,46 @@ mod tests {
         let root = tmp.path.join("music");
         touch(&root.join("Flat Album (2020)").join("01 - Song.mp3"));
         touch(&root.join("Flat Album (2020)").join("cover.jpg"));
-        touch(&root.join("Artist").join("2020 - Artist - First").join("01 - A.mp3"));
-        touch(&root.join("Artist").join("2020 - Artist - First").join("02 - B.mp3"));
-        touch(&root.join("Artist").join("2020 - Artist - First").join("Covers").join("cover.jpg"));
-        touch(&root.join("Artist").join("2021 - Artist - Second").join("CD1").join("01 - C.mp3"));
-        touch(&root.join("Artist").join("2021 - Artist - Second").join("CD2").join("01 - D.mp3"));
-        touch(&root.join("Category").join("Sub").join("Plain Album").join("01 - E.flac"));
+        touch(
+            &root
+                .join("Artist")
+                .join("2020 - Artist - First")
+                .join("01 - A.mp3"),
+        );
+        touch(
+            &root
+                .join("Artist")
+                .join("2020 - Artist - First")
+                .join("02 - B.mp3"),
+        );
+        touch(
+            &root
+                .join("Artist")
+                .join("2020 - Artist - First")
+                .join("Covers")
+                .join("cover.jpg"),
+        );
+        touch(
+            &root
+                .join("Artist")
+                .join("2021 - Artist - Second")
+                .join("CD1")
+                .join("01 - C.mp3"),
+        );
+        touch(
+            &root
+                .join("Artist")
+                .join("2021 - Artist - Second")
+                .join("CD2")
+                .join("01 - D.mp3"),
+        );
+        touch(
+            &root
+                .join("Category")
+                .join("Sub")
+                .join("Plain Album")
+                .join("01 - E.flac"),
+        );
         touch(&root.join("Mixed").join("lose.mp3"));
         touch(&root.join("Mixed").join("Series Album").join("01 - F.mp3"));
         let entries = scan_library(&root).expect("Bibliothek einlesen");
@@ -719,10 +820,16 @@ mod tests {
     #[test]
     fn playlist_filename_appends_m3u_when_missing() {
         assert_eq!(playlist_filename("Meine Liste").unwrap(), "Meine Liste.m3u");
-        assert_eq!(playlist_filename("Meine Liste.m3u").unwrap(), "Meine Liste.m3u");
+        assert_eq!(
+            playlist_filename("Meine Liste.m3u").unwrap(),
+            "Meine Liste.m3u"
+        );
         assert_eq!(playlist_filename("Liste.M3U").unwrap(), "Liste.M3U");
         assert_eq!(playlist_filename("Liste.m3u8").unwrap(), "Liste.m3u8");
-        assert_eq!(playlist_filename("Frühling: Mix?").unwrap(), "Frühling- Mix-.m3u");
+        assert_eq!(
+            playlist_filename("Frühling: Mix?").unwrap(),
+            "Frühling- Mix-.m3u"
+        );
         assert!(playlist_filename("   ").is_err());
     }
 
@@ -738,19 +845,26 @@ mod tests {
     fn scan_builds_tree_with_parent_and_year() {
         let (_tmp, entries) = fixture();
         let tops: Vec<&str> = entries.iter().map(|e| e.folder_name.as_str()).collect();
-        assert_eq!(tops, vec!["Artist", "Category", "Flat Album (2020)", "Mixed"]);
+        assert_eq!(
+            tops,
+            vec!["Artist", "Category", "Flat Album (2020)", "Mixed"]
+        );
 
         // Künstler -> Alben mit Jahreszahl, Tiefe 1, voller rel. Pfad.
         let artist = &entries[0];
         assert_eq!(artist.depth, 0);
         assert!(artist.tracks.is_empty());
-        let names: Vec<&str> = artist.children.iter().map(|c| c.folder_name.as_str()).collect();
-        assert_eq!(names, vec!["2020 - Artist - First", "2021 - Artist - Second"]);
-        assert_eq!(artist.children[0].depth, 1);
+        let names: Vec<&str> = artist
+            .children
+            .iter()
+            .map(|c| c.folder_name.as_str())
+            .collect();
         assert_eq!(
-            artist.children[0].rel_path,
-            "Artist\\2020 - Artist - First"
+            names,
+            vec!["2020 - Artist - First", "2021 - Artist - Second"]
         );
+        assert_eq!(artist.children[0].depth, 1);
+        assert_eq!(artist.children[0].rel_path, "Artist\\2020 - Artist - First");
         assert_eq!(artist.children[0].tracks.len(), 2);
 
         // Doppel-CD: ein Eintrag, CD1/CD2 als sub_path.
@@ -848,7 +962,10 @@ mod tests {
         let lines = vec!["Musik\\Album\\01 - Song.mp3".to_string()];
         let out = generate_playlist(target.to_string_lossy().as_ref(), "Meine Playlist", &lines)
             .expect("Playlist schreiben");
-        assert_eq!(out.file_name().unwrap().to_string_lossy(), "Meine Playlist.m3u");
+        assert_eq!(
+            out.file_name().unwrap().to_string_lossy(),
+            "Meine Playlist.m3u"
+        );
         assert_eq!(
             fs::read_to_string(&out).unwrap(),
             "#EXTM3U\r\nMusik\\Album\\01 - Song.mp3\r\n"

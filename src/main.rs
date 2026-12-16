@@ -47,26 +47,43 @@ struct PlaylistApp {
     search: String,
 
     /// Textfelder auf der rechten Seite.
+
+    /// Optionaler Zwischenpfad, der jedem relativen Pfad in der
+    /// `.m3u` vorangestellt wird (z. B. `Musik`).
     middle_path: String,
+    /// Ordner, in den die `.m3u` geschrieben wird.
     target_dir: String,
+    /// Dateiname der Playlist; `.m3u` wird bei Bedarf ergänzt.
     playlist_title: String,
 
+    /// Text der Statuszeile unten im Fenster.
     status: String,
+    /// `true`, wenn `status` eine Fehlermeldung ist (rote Schrift).
     status_error: bool,
 
     /// Läuft gerade das Einlesen der Bibliothek (im Hintergrund)?
     loading: bool,
+    /// Kanal, über den der Hintergrund-Thread das Scan-Ergebnis
+    /// liefert; `None`, wenn gerade kein Scan läuft.
     scan_receiver: Option<Receiver<Result<Vec<FolderEntry>, String>>>,
 
-    /// Einstellungsfenster offen? Entwurfswerte darin:
+    /// Einstellungsfenster offen? Die beiden Werte darunter sind
+    /// die Entwürfe im Fenster – sie werden erst beim Speichern in
+    /// die echten Einstellungen übernommen.
     settings_open: bool,
     settings_draft_path: String,
     settings_draft_dark: bool,
 
+    /// Einmalig geladenes App-Icon für die Titelleiste.
     icon_texture: Option<egui::TextureHandle>,
 }
 
 impl PlaylistApp {
+    /// Erzeugt die App aus den geladenen Einstellungen.
+    ///
+    /// Die drei Textfelder starten mit den zuletzt gespeicherten
+    /// Werten. Die Baumliste ist zunächst leer und wird direkt im
+    /// Hintergrund aus der Bibliothek gefüllt (`start_scan`).
     fn new(settings: Settings) -> Self {
         let mut app = Self {
             dark: settings.dark,
@@ -86,6 +103,8 @@ impl PlaylistApp {
             settings_draft_dark: false,
             icon_texture: None,
         };
+        // Fenster kann sofort erscheinen; das Einlesen der (oft auf
+        // einem NAS liegenden) Bibliothek läuft im Hintergrund.
         app.start_scan();
         app
     }
@@ -96,12 +115,18 @@ impl PlaylistApp {
     /// Netzlaufwerk – das Fenster soll sofort da sein und nicht erst
     /// nach dem Scan aufgehen).
     fn start_scan(&mut self) {
+        // Ein zweiter Scan parallel ist nicht nötig – der laufende
+        // liefert ja gerade sein Ergebnis an diese Oberfläche.
         if self.loading {
             return;
         }
+
+        // Einfacher mpsc-Kanal: Der Thread schickt genau ein Ergebnis
+        // (Baum oder Fehlermeldung) zurück an die Oberfläche.
         let (sender, receiver) = channel();
         let library = self.settings.library_path.clone();
         let library_for_scan = library.clone();
+
         std::thread::spawn(move || {
             let _ = sender.send(model::scan_library(&library_for_scan));
         });
@@ -112,13 +137,20 @@ impl PlaylistApp {
     }
 
     /// Ergebnis eines Hintergrund-Scans abholen, falls eines da ist.
+    ///
+    /// Wird in jedem Frame aufgerufen; solange der Thread noch
+    /// arbeitet, passiert hier nichts (der nächste Frame fragt erneut
+    /// an – `update` sorgt dafür, dass während des Ladens weiter
+    /// gezeichnet wird).
     fn poll_scan(&mut self) {
         let Some(receiver) = self.scan_receiver.as_ref() else {
             return;
         };
         match receiver.try_recv() {
             Ok(Ok(entries)) => {
-                // Haken der bisherigen Einträge übernehmen.
+                // Erfolg: Haken der bisherigen Einträge übernehmen,
+                // damit ein Neu-Laden die Auswahl nicht zurücksetzt.
+                // Schlüssel ist der echte Ordnerpfad.
                 let mut previous: HashMap<PathBuf, bool> = HashMap::new();
                 model::collect_selection(&self.entries, &mut previous);
                 let mut entries = entries;
@@ -137,12 +169,16 @@ impl PlaylistApp {
                 );
             }
             Ok(Err(error)) => {
+                // Der Thread ist fertig, aber die Bibliothek ließ
+                // sich nicht lesen – Fehler in der Statuszeile zeigen.
                 self.loading = false;
                 self.scan_receiver = None;
                 self.status_error = true;
                 self.status = error;
             }
+            // Noch kein Ergebnis da – einfach weiter auf den Thread warten.
             Err(TryRecvError::Empty) => {}
+            // Sender weg, aber kein Ergebnis: Thread ist unerwartet beendet.
             Err(TryRecvError::Disconnected) => {
                 self.loading = false;
                 self.scan_receiver = None;
@@ -154,11 +190,13 @@ impl PlaylistApp {
 
     // --------------------------------------------------------- Aktionen
 
+    /// Fehlermeldung in der Statuszeile anzeigen (rot).
     fn set_error(&mut self, message: String) {
         self.status_error = true;
         self.status = message;
     }
 
+    /// Erfolgs-/Hinweismeldung in der Statuszeile anzeigen.
     fn set_ok(&mut self, message: String) {
         self.status_error = false;
         self.status = message;
@@ -214,6 +252,8 @@ impl PlaylistApp {
         }
     }
 
+    /// Einstellungsfenster öffnen: Aktuelle Werte in die Entwurfs-
+    /// felder kopieren, damit „Abbrechen“ nichts verändert.
     fn open_settings(&mut self) {
         self.settings_draft_path = self.settings.library_path.to_string_lossy().to_string();
         self.settings_draft_dark = self.dark;
@@ -221,12 +261,15 @@ impl PlaylistApp {
     }
 
     /// Generieren-Button: Playlist aus den angehakten Ordnern schreiben.
+    ///
+    /// Ablauf: relative Pfade aller angehakten Dateien bauen, Datei
+    /// schreiben (Fehler landen in der Statuszeile), Eingaben für den
+    /// nächsten Start merken und Erfolg mit Dateianzahl melden.
     fn generate(&mut self) {
+        // Relative Pfade (inkl. Zwischenpfad) aus dem Baum sammeln.
         let lines = model::build_lines(&self.entries, &self.middle_path);
         if lines.is_empty() {
-            self.set_error(
-                "Bitte zuerst mindestens einen Ordner links anhaken.".to_string(),
-            );
+            self.set_error("Bitte zuerst mindestens einen Ordner links anhaken.".to_string());
             return;
         }
         let selected_albums = model::count_selected_own(&self.entries);
@@ -257,6 +300,9 @@ impl PlaylistApp {
         let mut out = String::from("#EXTM3U");
         let mut shown = 0usize;
 
+        // Den Baum rekursiv durchlaufen und die ersten acht Zeilen
+        // der künftigen Datei zusammensetzen (wie `build_lines`,
+        // nur mit früher Abbruchgrenze für die Anzeige).
         fn visit(entry: &FolderEntry, middle: &str, shown: &mut usize, out: &mut String) {
             if *shown >= 8 {
                 return;
@@ -312,13 +358,19 @@ impl PlaylistApp {
     }
 }
 
-/// Ordner-Auswahldialog („..."-Buttons) mit Startordner.
+/// Ordner-Auswahldialog für die „..."-Buttons.
+///
+/// `initial` ist der aktuelle Feldinhalt: Existiert der Ordner, öffnet
+/// der Dialog dort; sonst startet er im Standardordner. `None` heißt:
+/// Auswahl abgebrochen, das Feld bleibt unverändert.
 fn pick_folder(initial: &str) -> Option<PathBuf> {
     let mut dialog = rfd::FileDialog::new().set_title("Ordner auswählen");
+
     let initial_path = PathBuf::from(initial.trim());
     if initial_path.is_dir() {
         dialog = dialog.set_directory(initial_path);
     }
+
     dialog.pick_folder()
 }
 
@@ -335,8 +387,7 @@ enum VisibleAction {
 /// Unterordner den Suchtext enthält. So bleibt z. B. beim Suchen nach
 /// einem Album der Künstler-Ordner darüber als Kontext stehen.
 fn entry_is_visible(entry: &FolderEntry, query: &str) -> bool {
-    model::matches_filter(entry, query)
-        || entry.children.iter().any(|c| entry_is_visible(c, query))
+    model::matches_filter(entry, query) || entry.children.iter().any(|c| entry_is_visible(c, query))
 }
 
 /// Sichtbare Knoten der Liste zählen (inkl. Unterordner).
@@ -376,17 +427,26 @@ fn render_folder_entry(ui: &mut egui::Ui, entry: &mut FolderEntry, query: &str) 
     if !entry_is_visible(entry, query) {
         return;
     }
+    // Zustand (an / aus / teils) leitet sich immer aus dem ganzen
+    // Teilbaum ab – deshalb wird er hier frisch berechnet und nicht
+    // aus `entry.selected` allein gelesen.
     let state = entry.check_state();
+
+    // Tooltip: voller Pfad plus Dateianzahlen (insgesamt / direkt).
     let mut tooltip = format!(
         "{}\n{} Datei(en) darunter",
         entry.folder_path.display(),
         entry.total_track_count()
     );
     if !entry.tracks.is_empty() {
-        tooltip.push_str(&format!("\n{} Datei(en) direkt in diesem Ordner", entry.tracks.len()));
+        tooltip.push_str(&format!(
+            "\n{} Datei(en) direkt in diesem Ordner",
+            entry.tracks.len()
+        ));
     }
 
     ui.horizontal(|ui| {
+        // Einrückung: 18 Punkte je Ebene über der obersten Ebene.
         ui.add_space(entry.depth as f32 * 18.0);
 
         let (rect, box_response) =
@@ -416,7 +476,11 @@ fn render_folder_entry(ui: &mut egui::Ui, entry: &mut FolderEntry, query: &str) 
         };
         let painter = ui.painter();
         painter.rect_filled(rect, Rounding::same(2.0), fill);
-        painter.rect_stroke(rect, Rounding::same(2.0), Stroke::new(1.0_f32, stroke_color));
+        painter.rect_stroke(
+            rect,
+            Rounding::same(2.0),
+            Stroke::new(1.0_f32, stroke_color),
+        );
         match state {
             CheckState::Checked => {
                 painter.add(egui::Shape::line(
@@ -447,6 +511,8 @@ fn render_folder_entry(ui: &mut egui::Ui, entry: &mut FolderEntry, query: &str) 
         }
         let label_response = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
 
+        // Klick auf Haken oder Beschriftung schaltet die Zeile um:
+        // voll angehakt -> alles darunter abwählen, sonst alles anhaken.
         let clicked = box_response.clicked() || label_response.clicked();
         box_response.on_hover_text(tooltip.clone());
         label_response.on_hover_text(tooltip);
@@ -471,6 +537,10 @@ fn accent() -> Color32 {
 }
 
 /// Neutrales Grau-Thema, hell oder dunkel.
+///
+/// Aufbau: egui-Standardthema als Basis nehmen und danach Fenster,
+/// Panels, Auswahlfarben und alle Widget-Zustände einheitlich auf
+/// ruhiges Grau mit feiner 1px-Kontur und ohne Schatten einstellen.
 fn mailcraft_visuals(dark: bool) -> egui::Visuals {
     let mut visuals = if dark {
         egui::Visuals::dark()
@@ -494,6 +564,7 @@ fn mailcraft_visuals(dark: bool) -> egui::Visuals {
         Color32::from_rgb(240, 240, 240)
     };
 
+    // Fenster, Panels und Ecken.
     visuals.dark_mode = dark;
     visuals.window_fill = base;
     visuals.panel_fill = panel;
@@ -514,6 +585,8 @@ fn mailcraft_visuals(dark: bool) -> egui::Visuals {
     };
     visuals.code_bg_color = visuals.extreme_bg_color;
     visuals.hyperlink_color = accent();
+
+    // Keine gestreiften Zeilen – die Listen bleiben ruhig einfarbig.
     visuals.striped = false;
     visuals.selection.bg_fill = if dark {
         Color32::from_rgb(38, 79, 120)
@@ -521,6 +594,7 @@ fn mailcraft_visuals(dark: bool) -> egui::Visuals {
         Color32::from_rgb(207, 226, 255)
     };
 
+    // Alle Widget-Zustände bekommen dieselbe Eckenrundung und Kontur.
     let widgets = [
         &mut visuals.widgets.noninteractive,
         &mut visuals.widgets.inactive,
@@ -586,9 +660,19 @@ impl eframe::App for PlaylistApp {
         let _ = self.persist_fields();
     }
 
+    /// Zeichnet das gesamte Fenster neu (wird von egui bei jeder
+    /// Änderung aufgerufen). Reihenfolge hier: erst Zustand aus
+    /// Hintergrund-Thread und Fenstergeometrie übernehmen, dann
+    /// Titelleiste, Statuszeile und Hauptbereich zeichnen.
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Aktuelle Fensterposition/-größe für die Einstellungen merken.
         self.track_window_rect(ctx);
+
+        // Falls der Scan fertig ist: Baum und Status übernehmen.
         self.poll_scan();
+
+        // Während des Ladens aktiv weiterzeichnen, damit die
+        // Anzeige nicht stehen bleibt, bis der Thread meldet.
         if self.loading {
             ctx.request_repaint();
         }
@@ -643,11 +727,23 @@ impl eframe::App for PlaylistApp {
                         ui.add(egui::Image::new(texture).fit_to_exact_size(egui::vec2(20.0, 20.0)));
                         ui.add_space(4.0);
                     }
-                    ui.label(egui::RichText::new("Playlist Generator").size(14.5).strong());
-                    small_label(ui, "Musikordner auswählen · Playlist (.m3u) erzeugen", muted);
+                    ui.label(
+                        egui::RichText::new("Playlist Generator")
+                            .size(14.5)
+                            .strong(),
+                    );
+                    small_label(
+                        ui,
+                        "Musikordner auswählen · Playlist (.m3u) erzeugen",
+                        muted,
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // Zahnrad: Programmeinstellungen (Bibliothek + Design).
-                        if ui.button("⚙ Einstellungen").on_hover_text("Programmeinstellungen öffnen").clicked() {
+                        if ui
+                            .button("⚙ Einstellungen")
+                            .on_hover_text("Programmeinstellungen öffnen")
+                            .clicked()
+                        {
                             self.open_settings();
                         }
                         if ui
@@ -696,7 +792,15 @@ impl eframe::App for PlaylistApp {
             ui.columns(2, |columns| {
                 // ---- Links: Suche + Checkbox-Liste (wie im Sketch) ----
                 columns[0].vertical(|ui| {
+                    // Beide Karten auf die volle Höhe des Hauptbereichs
+                    // strecken, damit ihre Rahmen unten bündig enden.
+                    // Abzuziehen sind nur der obere und untere Rand (je
+                    // 10 Punkte) der Karte selbst.
+                    let card_height = (ui.available_height() - 20.0).max(160.0);
+
                     card_frame(dark).show(ui, |ui| {
+                        ui.set_min_height(card_height);
+
                         small_label(ui, "MUSIKORDNER", muted);
 
                         ui.add(
@@ -766,10 +870,12 @@ impl eframe::App for PlaylistApp {
                             ui.label(format!("Keine Ordner für „{}“.", self.search.trim()));
                             small_label(ui, "Suchtext ändern oder löschen.", muted);
                         } else {
-                            // Listenhöhe begrenzen, damit die Fußzeile
-                            // darunter noch in der Karte Platz hat und
-                            // nicht von der Statusleiste verdeckt wird.
-                            let list_height = (ui.available_height() - 32.0).max(80.0);
+                            // Listenhöhe begrenzen: Unten müssen noch
+                            // Trennlinie und Fußzeile in der Karte Platz
+                            // finden (großzügig reserviert, damit die
+                            // Karte nicht über den Hauptbereich hinaus-
+                            // wächst und ihr Rahmen unten sauber schließt).
+                            let list_height = (ui.available_height() - 48.0).max(80.0);
                             egui::ScrollArea::vertical()
                                 .id_salt("folders")
                                 .max_height(list_height)
@@ -800,7 +906,13 @@ impl eframe::App for PlaylistApp {
 
                 // ---- Rechts: Zwischenpfad, Zielpfad, Titel, Generieren ----
                 columns[1].vertical(|ui| {
+                    // Gleiche Kartenhöhe wie links, damit die unteren
+                    // Rahmen beider Karten auf einer Linie liegen.
+                    let card_height = (ui.available_height() - 20.0).max(160.0);
+
                     card_frame(dark).show(ui, |ui| {
+                        ui.set_min_height(card_height);
+
                         small_label(ui, "ZWISCHENPFAD (OPTIONAL)", muted);
                         let middle_response = ui.add(
                             egui::TextEdit::singleline(&mut self.middle_path)
@@ -873,10 +985,13 @@ impl eframe::App for PlaylistApp {
                                 .interactive(false),
                         );
 
-                        // Generieren ans untere Ende der Karte schieben,
-                        // damit beide Karten gleich hoch enden.
+                        // Generieren ans untere Ende der Karte schieben:
+                        // Der Abstand füllt den Rest der Kartenhöhe bis
+                        // auf die Höhe des Buttons selbst (ca. 34 Punkte
+                        // plus etwas Luft), sodass der Button bündig über
+                        // dem unteren Kartenrand sitzt.
                         let remaining = ui.available_height();
-                        ui.add_space((remaining - 52.0).max(14.0));
+                        ui.add_space((remaining - 38.0).max(12.0));
 
                         ui.vertical_centered(|ui| {
                             let button = egui::Button::new(
@@ -922,6 +1037,8 @@ impl PlaylistApp {
             Color32::from_gray(100)
         };
 
+        // Klicks werden erst nach dem Zeichnen ausgewertet, damit
+        // das Fenster in Ruhe zu Ende gezeichnet werden kann.
         let mut save_clicked = false;
         let mut cancel_clicked = false;
 
@@ -939,7 +1056,11 @@ impl PlaylistApp {
                         egui::TextEdit::singleline(&mut self.settings_draft_path)
                             .desired_width(width),
                     );
-                    if ui.button("...").on_hover_text("Musikbibliothek auswählen").clicked() {
+                    if ui
+                        .button("...")
+                        .on_hover_text("Musikbibliothek auswählen")
+                        .clicked()
+                    {
                         if let Some(folder) = pick_folder(&self.settings_draft_path.clone()) {
                             self.settings_draft_path = folder.to_string_lossy().to_string();
                         }
@@ -972,17 +1093,23 @@ impl PlaylistApp {
                         cancel_clicked = true;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button(egui::RichText::new("Speichern").strong()).clicked() {
+                        if ui
+                            .button(egui::RichText::new("Speichern").strong())
+                            .clicked()
+                        {
                             save_clicked = true;
                         }
                     });
                 });
             });
 
+        // Abbrechen: Entwürfe verwerfen, gespeicherte Werte bleiben.
         if cancel_clicked {
             self.settings_open = false;
             return;
         }
+
+        // Speichern: Entwürfe in die Einstellungen übernehmen.
         if save_clicked {
             let previous_library = self.settings.library_path.clone();
             self.settings.library_path =
@@ -996,6 +1123,7 @@ impl PlaylistApp {
                 Ok(()) => self.set_ok("Einstellungen gespeichert.".to_string()),
                 Err(error) => self.set_error(error),
             }
+            // Nur bei geänderter Bibliothek erneut einlesen.
             if self.settings.library_path != previous_library {
                 self.start_scan();
             }
@@ -1003,9 +1131,14 @@ impl PlaylistApp {
     }
 }
 
+/// Programmstart: Einstellungen laden, Fenster mit Icon und
+/// zuletzt gespeicherter Geometrie öffnen, App anzeigen.
 fn main() -> eframe::Result<()> {
+    // Gespeicherte Werte (Bibliothek, Design, Felder, Fenster).
     let settings = model::load_settings();
 
+    // Fenster-Icon aus der eingebetteten PNG erzeugen (falls das
+    // Bild fehlt, einfach ohne Icon weiterlaufen).
     let window_icon = image::load_from_memory(APP_ICON_PNG).ok().map(|loaded| {
         let rgba = loaded.to_rgba8();
         let (width, height) = rgba.dimensions();
@@ -1042,6 +1175,8 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
+    // Das Design muss vor dem ersten Frame stehen, damit es nicht
+    // kurz aufblitzt; `update` setzt es danach in jedem Frame neu.
     let initial_dark = settings.dark;
     eframe::run_native(
         "Playlist Generator",
