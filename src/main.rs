@@ -217,21 +217,29 @@ impl PlaylistApp {
 
     /// Aktuelle Fensterposition/-größe merken (nicht im maximierten
     /// oder minimierten Zustand – dann gilt der alte Wert weiter).
+    ///
+    /// Wichtig: Die Position kommt vom äußeren Rahmen (`outer_rect`),
+    /// die Größe aber vom Innenbereich (`inner_rect`). Beim
+    /// Wiederherstellen setzt `with_inner_size` genau diese
+    /// Innenmaße – mit Außenmaßen würde das Fenster bei jedem Start
+    /// um Rahmen und Titelzeile wachsen.
     fn track_window_rect(&mut self, ctx: &egui::Context) {
-        let (outer, maximized, minimized) = ctx.input(|i| {
+        let (outer, inner, maximized, minimized) = ctx.input(|i| {
             let v = i.viewport();
-            (v.outer_rect, v.maximized, v.minimized)
+            (v.outer_rect, v.inner_rect, v.maximized, v.minimized)
         });
         if maximized == Some(true) || minimized == Some(true) {
             return;
         }
-        if let Some(rect) = outer {
-            let w = rect.width().round() as i64;
-            let h = rect.height().round() as i64;
+        if let Some(outer_rect) = outer {
+            // Innenmaße bevorzugen; notfalls auf die Außenmaße fallen.
+            let size_rect = inner.unwrap_or(outer_rect);
+            let w = size_rect.width().round() as i64;
+            let h = size_rect.height().round() as i64;
             if w >= 300 && h >= 200 {
                 self.last_window_rect = Some((
-                    rect.min.x.round() as i32,
-                    rect.min.y.round() as i32,
+                    outer_rect.min.x.round() as i32,
+                    outer_rect.min.y.round() as i32,
                     w as u32,
                     h as u32,
                 ));
@@ -954,10 +962,10 @@ impl eframe::App for PlaylistApp {
                         // Die Vorschau darf die gesamte restliche
                         // Kartenhöhe nutzen. Reserviert wird nur der
                         // Platz für den Generieren-Button darunter
-                        // (größerer Button: ca. 46 Punkte + Abstand).
+                        // (Button: ca. 40 Punkte + Abstand).
                         // Aus der Höhe ergibt sich die Zeilenzahl
                         // (Monospace-Zeile ist rund 17 Punkte hoch).
-                        let button_reserve = 58.0;
+                        let button_reserve = 50.0;
                         let preview_height =
                             (ui.available_height() - button_reserve).max(96.0);
                         let preview_rows =
@@ -985,9 +993,9 @@ impl eframe::App for PlaylistApp {
                             // Mindestgröße, damit der Button als
                             // Hauptauslöser klar heraussticht.
                             let button = egui::Button::new(
-                                egui::RichText::new("Generieren").size(19.0).strong(),
+                                egui::RichText::new("Generieren").size(17.0).strong(),
                             )
-                            .min_size(egui::vec2(210.0, 46.0))
+                            .min_size(egui::vec2(185.0, 40.0))
                             .fill(accent())
                             .stroke(Stroke::new(1.0_f32, accent()));
                             if ui.add_enabled(!self.loading, button).clicked() {
