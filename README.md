@@ -1,4 +1,4 @@
-# Playlist Generator
+# PlaylistGenerator
 
 Eine kleine Windows-App (Rust/egui), die aus Musikordnern deiner
 Bibliothek eine **`.m3u`-Playlist mit relativen Pfaden** erzeugt.

@@ -1,5 +1,5 @@
 [package]
-name = "playlist-generator"
+name = "PlaylistGenerator"
 version = "0.1.0"
 description = "Windows-App: Aus Musikordnern eine .m3u-Playlist mit relativen Pfaden erzeugen"
 edition = "2021"

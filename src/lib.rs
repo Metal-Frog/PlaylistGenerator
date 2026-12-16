@@ -1,4 +1,4 @@
-//! Datenschicht des Playlist Generators.
+//! Datenschicht von PlaylistGenerator.
 //!
 //! Die Oberfläche (`main.rs`, egui) ist nur Darstellung. Alles, was mit
 //! Dateien zu tun hat – Bibliothek einlesen, Filter, relative Pfade bauen

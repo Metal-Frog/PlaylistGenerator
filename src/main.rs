@@ -1,4 +1,4 @@
-//! Playlist Generator – Oberfläche mit **egui/eframe**.
+//! PlaylistGenerator – Oberfläche mit **egui/eframe**.
 //!
 //! Aufbau wie im Sketch und an EspansoGUI (egui-Variante) orientiert:
 //! neutrales MailCraft-inspiriertes Grau, Karten mit 1px-Rand, Titelzeile
@@ -26,7 +26,7 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use eframe::egui::{self, Color32, Rounding, Shadow, Stroke};
 use playlist_generator_lib::model::{self, CheckState, FolderEntry, Settings};
 
-/// App-Icon (Fenster- und Titelzeilen-Symbol).
+/// App-Icon für die Windows-Titelzeile (wird beim Start geladen).
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 
 struct PlaylistApp {
@@ -73,9 +73,6 @@ struct PlaylistApp {
     settings_open: bool,
     settings_draft_path: String,
     settings_draft_dark: bool,
-
-    /// Einmalig geladenes App-Icon für die Titelleiste.
-    icon_texture: Option<egui::TextureHandle>,
 }
 
 impl PlaylistApp {
@@ -101,7 +98,6 @@ impl PlaylistApp {
             settings_open: false,
             settings_draft_path: String::new(),
             settings_draft_dark: false,
-            icon_texture: None,
         };
         // Fenster kann sofort erscheinen; das Einlesen der (oft auf
         // einem NAS liegenden) Bibliothek läuft im Hintergrund.
@@ -696,23 +692,6 @@ impl eframe::App for PlaylistApp {
             Color32::from_gray(100)
         };
 
-        // Icon einmalig als Texture laden.
-        if self.icon_texture.is_none() {
-            if let Ok(loaded) = image::load_from_memory(APP_ICON_PNG) {
-                let rgba = loaded.to_rgba8();
-                let (width, height) = rgba.dimensions();
-                let color_image = egui::ColorImage::from_rgba_unmultiplied(
-                    [width as usize, height as usize],
-                    rgba.as_raw(),
-                );
-                self.icon_texture = Some(ctx.load_texture(
-                    "playlist-generator-icon",
-                    color_image,
-                    egui::TextureOptions::LINEAR,
-                ));
-            }
-        }
-
         let preview = self.preview_text();
         let target_preview = self.target_preview();
         let mut generate_clicked = false;
@@ -723,15 +702,10 @@ impl eframe::App for PlaylistApp {
             .exact_height(34.0)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if let Some(texture) = &self.icon_texture {
-                        ui.add(egui::Image::new(texture).fit_to_exact_size(egui::vec2(20.0, 20.0)));
-                        ui.add_space(4.0);
-                    }
-                    ui.label(
-                        egui::RichText::new("Playlist Generator")
-                            .size(14.5)
-                            .strong(),
-                    );
+                    // Bewusst *ohne* Programmname und Icon: Die
+                    // Windows-Titelzeile zeigt beides schon. Hier
+                    // steht nur der kurze Untertitel, damit sich die
+                    // beiden Leisten nicht doppeln.
                     small_label(
                         ui,
                         "Musikordner auswählen · Playlist (.m3u) erzeugen",
@@ -976,27 +950,44 @@ impl eframe::App for PlaylistApp {
                         ui.separator();
 
                         small_label(ui, "VORSCHAU (ANFANG DER DATEI)", muted);
-                        let mut preview_owned = preview.clone();
-                        ui.add(
-                            egui::TextEdit::multiline(&mut preview_owned)
-                                .desired_rows(8)
-                                .desired_width(f32::INFINITY)
-                                .font(egui::TextStyle::Monospace)
-                                .interactive(false),
-                        );
 
-                        // Generieren ans untere Ende der Karte schieben:
-                        // Der Abstand füllt den Rest der Kartenhöhe bis
-                        // auf die Höhe des Buttons selbst (ca. 34 Punkte
-                        // plus etwas Luft), sodass der Button bündig über
-                        // dem unteren Kartenrand sitzt.
-                        let remaining = ui.available_height();
-                        ui.add_space((remaining - 38.0).max(12.0));
+                        // Die Vorschau darf die gesamte restliche
+                        // Kartenhöhe nutzen. Reserviert wird nur der
+                        // Platz für den Generieren-Button darunter
+                        // (größerer Button: ca. 46 Punkte + Abstand).
+                        // Aus der Höhe ergibt sich die Zeilenzahl
+                        // (Monospace-Zeile ist rund 17 Punkte hoch).
+                        let button_reserve = 58.0;
+                        let preview_height =
+                            (ui.available_height() - button_reserve).max(96.0);
+                        let preview_rows =
+                            ((preview_height / 17.0).floor() as usize).max(4);
+
+                        let mut preview_owned = preview.clone();
+                        egui::ScrollArea::vertical()
+                            .id_salt("preview")
+                            .max_height(preview_height)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut preview_owned)
+                                        .desired_rows(preview_rows)
+                                        .desired_width(f32::INFINITY)
+                                        .font(egui::TextStyle::Monospace)
+                                        .interactive(false),
+                                );
+                            });
+
+                        ui.add_space(10.0);
 
                         ui.vertical_centered(|ui| {
+                            // Bewusst groß: fette Schrift und feste
+                            // Mindestgröße, damit der Button als
+                            // Hauptauslöser klar heraussticht.
                             let button = egui::Button::new(
-                                egui::RichText::new("Generieren").size(15.0).strong(),
+                                egui::RichText::new("Generieren").size(19.0).strong(),
                             )
+                            .min_size(egui::vec2(210.0, 46.0))
                             .fill(accent())
                             .stroke(Stroke::new(1.0_f32, accent()));
                             if ui.add_enabled(!self.loading, button).clicked() {
@@ -1041,6 +1032,12 @@ impl PlaylistApp {
         // das Fenster in Ruhe zu Ende gezeichnet werden kann.
         let mut save_clicked = false;
         let mut cancel_clicked = false;
+
+        // Escape schließt das Fenster wie „Abbrechen" – Entwürfe
+        // werden dabei verworfen, nichts wird gespeichert.
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            cancel_clicked = true;
+        }
 
         egui::Window::new("Programmeinstellungen")
             .collapsible(false)
@@ -1150,7 +1147,7 @@ fn main() -> eframe::Result<()> {
     });
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Playlist Generator")
+        .with_title("PlaylistGenerator")
         .with_inner_size([1020.0, 700.0])
         .with_min_inner_size([760.0, 540.0]);
     // Zuletzt gespeicherte Fensterposition/-größe wiederherstellen.
@@ -1179,7 +1176,7 @@ fn main() -> eframe::Result<()> {
     // kurz aufblitzt; `update` setzt es danach in jedem Frame neu.
     let initial_dark = settings.dark;
     eframe::run_native(
-        "Playlist Generator",
+        "PlaylistGenerator",
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_visuals(mailcraft_visuals(initial_dark));
