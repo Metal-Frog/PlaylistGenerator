@@ -515,7 +515,16 @@ fn render_folder_entry(ui: &mut egui::Ui, entry: &mut FolderEntry, query: &str) 
             // Reine Sammelordner (z. B. Künstler) fett hervorheben.
             text = text.strong();
         }
-        let label_response = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
+        // Wichtig: `truncate()` verhindert, dass ein langer Ordnername
+        // das horizontale Layout und damit die ganze Karte über ihre
+        // zugewiesene Breite hinaus dehnt (das verschiebt sonst nach
+        // dem Einlesen den Splitter und den rechten Button). Der volle
+        // Name steht weiterhin im Tooltip oben.
+        let label_response = ui.add(
+            egui::Label::new(text)
+                .sense(egui::Sense::click())
+                .truncate(),
+        );
 
         // Klick auf Haken oder Beschriftung schaltet die Zeile um:
         // voll angehakt -> alles darunter abwählen, sonst alles anhaken.
@@ -805,6 +814,12 @@ impl eframe::App for PlaylistApp {
                     egui::vec2(left_width, total_height),
                     egui::Layout::top_down_justified(egui::Align::LEFT),
                     |ui| {
+                    // Feste Breite: Der Inhalt darf die zugewiesene
+                    // Kartenbreite nicht überschreiten, sonst rutscht
+                    // der Splitter und damit die rechte Karte nach
+                    // rechts (Generieren-Button wird abgeschnitten).
+                    ui.set_width(left_width);
+
                     // Beide Karten auf die volle Höhe des Hauptbereichs
                     // strecken, damit ihre Rahmen unten bündig enden.
                     // Abzuziehen sind nur der obere und untere Rand (je
@@ -826,7 +841,11 @@ impl eframe::App for PlaylistApp {
                         let query = self.search.trim().to_lowercase();
                         let visible_count = count_visible(&self.entries, &query);
 
-                        ui.horizontal(|ui| {
+                        // `horizontal_wrapped` statt `horizontal`: Bei
+                        // schmaler Karte rutscht „Neu laden“ in die
+                        // nächste Zeile, statt sich mit „Umkehren“ zu
+                        // überlappen.
+                        ui.horizontal_wrapped(|ui| {
                             if ui
                                 .button("Alle sichtbaren")
                                 .on_hover_text("Alle Ordner der aktuellen Anzeige anhaken")
@@ -976,6 +995,11 @@ impl eframe::App for PlaylistApp {
                     egui::vec2(right_width, total_height),
                     egui::Layout::top_down_justified(egui::Align::LEFT),
                     |ui| {
+                    // Auch rechts feste Breite (siehe links): so kann
+                    // kein Inhalt die Karte über den Fensterrand hinaus
+                    // schieben und der Button bleibt mittig sichtbar.
+                    ui.set_width(right_width);
+
                     // Gleiche Kartenhöhe wie links, damit die unteren
                     // Rahmen beider Karten auf einer Linie liegen.
                     let card_height = (ui.available_height() - 20.0).max(160.0);
