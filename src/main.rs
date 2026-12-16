@@ -7,6 +7,11 @@
 //! Generieren-Button. Das Zahnrad öffnet die Programmeinstellungen
 //! (Musikbibliothek und helles/dunkles Design).
 //!
+//! Beim Start wird **nicht** automatisch eingelesen: Die Liste bleibt
+//! leer, bis ein Ordner per Drag-and-drop in das Fenster gezogen wird
+//! oder der Button „Bibliothek einlesen“ die definierte Bibliothek
+//! lädt. „Neu laden“ wiederholt die jeweils letzte Quelle.
+//!
 //! Starten:
 //!     cargo run
 //! Release:
@@ -22,12 +27,37 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, Rounding, Shadow, Stroke};
 use playlist_generator_lib::model::{self, CheckState, FolderEntry, Settings};
 
 /// App-Icon für die Windows-Titelzeile (wird beim Start geladen).
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+
+/// Kurzer, automatisch verschwindender Hinweis (in-app statt
+/// Windows-Benachrichtigung – keine zusätzlichen Abhängigkeiten).
+struct Toast {
+    /// Fettgedruckte erste Zeile (z. B. „Playlist erstellt“).
+    title: String,
+    /// Detailzeile (Dateipfad, Dateianzahl …).
+    detail: String,
+    /// Rot statt grün, wenn etwas schiefgelaufen ist.
+    error: bool,
+    /// Zeitpunkt, zu dem der Hinweis verschwindet.
+    until: Instant,
+}
+
+/// Aufbereitetes Erzeugen einer Playlist, das noch auf eine
+/// Bestätigung wartet (Datei existiert bereits).
+struct PendingGenerate {
+    /// Ziel-Datei, die geschrieben werden soll.
+    out_path: PathBuf,
+    /// Bereits fertig berechnete Playlist-Zeilen (relative Pfade).
+    lines: Vec<String>,
+    /// Anzahl ausgewählter oberster Ordner (für die Erfolgsmeldung).
+    selected_albums: usize,
+}
 
 struct PlaylistApp {
     /// Dauerhaft gespeicherte Einstellungen (Bibliothek, Design, zuletzt
@@ -37,8 +67,16 @@ struct PlaylistApp {
     /// Einstellungsfenster läuft über `settings_draft_dark`)
     dark: bool,
 
-    /// Baum der Auswahlliste (aus der Bibliothek eingelesen).
+    /// Baum der Auswahlliste (aus dem zuletzt eingelesenen Ordner).
     entries: Vec<FolderEntry>,
+    /// Ordner, dessen Inhalt gerade in der Liste steht. `None` = es
+    /// wurde noch nichts eingelesen (Startzustand). Das kann der per
+    /// Drag-and-drop abgelegte Ordner oder die definierte Bibliothek
+    /// sein.
+    scan_root: Option<PathBuf>,
+    /// Wird während eines laufenden Scans ein Ordner abgelegt, wird
+    /// er hier gemerkt und nach Abschluss des aktuellen Scans gelesen.
+    pending_scan: Option<PathBuf>,
 
     /// Zuletzt gesehene Fensterposition/-größe (wird beim Beenden und
     /// bei jeder Einstellungsspeicherung mitgesichert).
@@ -61,6 +99,11 @@ struct PlaylistApp {
     /// `true`, wenn `status` eine Fehlermeldung ist (rote Schrift).
     status_error: bool,
 
+    /// Aktuell sichtbarer Hinweis nach dem Generieren (oder `None`).
+    toast: Option<Toast>,
+    /// Steht an, nachdem der Nutzer „Generieren“ gedrückt hat, aber
+    /// die Zieldatei schon existiert – dann wird erst nachgefragt.
+    pending_generate: Option<PendingGenerate>,
     /// Läuft gerade das Einlesen der Bibliothek (im Hintergrund)?
     loading: bool,
     /// Kanal, über den der Hintergrund-Thread das Scan-Ergebnis
@@ -79,57 +122,77 @@ impl PlaylistApp {
     /// Erzeugt die App aus den geladenen Einstellungen.
     ///
     /// Die drei Textfelder starten mit den zuletzt gespeicherten
-    /// Werten. Die Baumliste ist zunächst leer und wird direkt im
-    /// Hintergrund aus der Bibliothek gefüllt (`start_scan`).
+    /// Werten. Die Baumliste bleibt beim Start bewusst **leer**: Erst
+    /// ein per Drag-and-drop abgelegter Ordner oder ein Klick auf
+    /// „Bibliothek einlesen“ füllt sie (kein automatischer Start-Scan).
     fn new(settings: Settings) -> Self {
-        let mut app = Self {
+        Self {
             dark: settings.dark,
             middle_path: settings.middle_path.clone(),
             target_dir: settings.target_dir.clone(),
             playlist_title: settings.playlist_title.clone(),
             settings,
             entries: Vec::new(),
+            scan_root: None,
+            pending_scan: None,
             last_window_rect: None,
             search: String::new(),
-            status: "Bereit".to_string(),
+            status: "Ordner in das Fenster ziehen oder „Bibliothek einlesen“ klicken".to_string(),
             status_error: false,
             loading: false,
             scan_receiver: None,
             settings_open: false,
             settings_draft_path: String::new(),
             settings_draft_dark: false,
-        };
-        // Fenster kann sofort erscheinen; das Einlesen der (oft auf
-        // einem NAS liegenden) Bibliothek läuft im Hintergrund.
-        app.start_scan();
-        app
+            toast: None,
+            pending_generate: None,
+        }
     }
 
     // ------------------------------------------------------------- Laden
 
-    /// Bibliothek im Hintergrund einlesen (der Ordner liegt auf einem
-    /// Netzlaufwerk – das Fenster soll sofort da sein und nicht erst
-    /// nach dem Scan aufgehen).
+    /// Die in den Einstellungen definierte Musikbibliothek einlesen
+    /// (Button „Bibliothek einlesen“).
     fn start_scan(&mut self) {
-        // Ein zweiter Scan parallel ist nicht nötig – der laufende
-        // liefert ja gerade sein Ergebnis an diese Oberfläche.
+        let library = self.settings.library_path.clone();
+        self.start_scan_from(library);
+    }
+
+    /// Einen beliebigen Ordner im Hintergrund einlesen – entweder den
+    /// per Drag-and-drop abgelegten oder die definierte Bibliothek.
+    /// Der Ordner kann auf einem Netzlaufwerk liegen, deshalb läuft
+    /// der Scan in einem eigenen Thread und das Fenster bleibt sofort
+    /// bedienbar.
+    fn start_scan_from(&mut self, path: PathBuf) {
+        // Ein zweiter Scan parallel ist nicht nötig; der neue Ordner
+        // wird gemerkt und nach dem laufenden Scan nachgeholt.
         if self.loading {
+            self.pending_scan = Some(path);
             return;
         }
 
         // Einfacher mpsc-Kanal: Der Thread schickt genau ein Ergebnis
         // (Baum oder Fehlermeldung) zurück an die Oberfläche.
         let (sender, receiver) = channel();
-        let library = self.settings.library_path.clone();
-        let library_for_scan = library.clone();
-
+        let scan_path = path.clone();
         std::thread::spawn(move || {
-            let _ = sender.send(model::scan_library(&library_for_scan));
+            let _ = sender.send(model::scan_library(&scan_path));
         });
         self.scan_receiver = Some(receiver);
+        self.scan_root = Some(path.clone());
         self.loading = true;
         self.status_error = false;
-        self.status = format!("Bibliothek wird eingelesen: {} …", library.display());
+        self.status = format!("Ordner wird eingelesen: {} …", path.display());
+    }
+
+    /// Scan als beendet markieren und – falls währenddessen ein neuer
+    /// Ordner abgelegt wurde – dessen Scan direkt anschließen.
+    fn finish_scan(&mut self) {
+        self.loading = false;
+        self.scan_receiver = None;
+        if let Some(path) = self.pending_scan.take() {
+            self.start_scan_from(path);
+        }
     }
 
     /// Ergebnis eines Hintergrund-Scans abholen, falls eines da ist.
@@ -139,11 +202,34 @@ impl PlaylistApp {
     /// an – `update` sorgt dafür, dass während des Ladens weiter
     /// gezeichnet wird).
     fn poll_scan(&mut self) {
-        let Some(receiver) = self.scan_receiver.as_ref() else {
-            return;
+        // Zustand erst aus dem Kanal holen, danach die App verändern
+        // (sonst überlappt eine ausgeliehene Referenz auf den Receiver
+        // die Änderung an `self`).
+        enum Poll {
+            NoScan,
+            Waiting,
+            Result(Result<Vec<FolderEntry>, String>),
+            Failed,
+        }
+        let poll = if let Some(receiver) = self.scan_receiver.as_ref() {
+            match receiver.try_recv() {
+                Ok(value) => Poll::Result(value),
+                Err(TryRecvError::Empty) => Poll::Waiting,
+                Err(TryRecvError::Disconnected) => Poll::Failed,
+            }
+        } else {
+            Poll::NoScan
         };
-        match receiver.try_recv() {
-            Ok(Ok(entries)) => {
+
+        match poll {
+            // Noch kein Ergebnis da – nächster Frame fragt erneut an.
+            Poll::NoScan | Poll::Waiting => {}
+            // Thread unerwartet beendet.
+            Poll::Failed => {
+                self.set_error("Einlesen des Ordners ist abgebrochen.".to_string());
+                self.finish_scan();
+            }
+            Poll::Result(Ok(entries)) => {
                 // Erfolg: Haken der bisherigen Einträge übernehmen,
                 // damit ein Neu-Laden die Auswahl nicht zurücksetzt.
                 // Schlüssel ist der echte Ordnerpfad.
@@ -154,32 +240,23 @@ impl PlaylistApp {
                 let folders = model::count_nodes(&entries);
                 let files = model::count_tracks(&entries);
                 self.entries = entries;
-                self.loading = false;
-                self.scan_receiver = None;
+                let source = self
+                    .scan_root
+                    .as_ref()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_default();
                 self.status_error = false;
                 self.status = format!(
                     "{} Ordner eingelesen · {} Dateien · {}",
-                    folders,
-                    files,
-                    self.settings.library_path.display()
+                    folders, files, source
                 );
+                self.finish_scan();
             }
-            Ok(Err(error)) => {
-                // Der Thread ist fertig, aber die Bibliothek ließ
-                // sich nicht lesen – Fehler in der Statuszeile zeigen.
-                self.loading = false;
-                self.scan_receiver = None;
-                self.status_error = true;
-                self.status = error;
-            }
-            // Noch kein Ergebnis da – einfach weiter auf den Thread warten.
-            Err(TryRecvError::Empty) => {}
-            // Sender weg, aber kein Ergebnis: Thread ist unerwartet beendet.
-            Err(TryRecvError::Disconnected) => {
-                self.loading = false;
-                self.scan_receiver = None;
-                self.status_error = true;
-                self.status = "Einlesen der Bibliothek ist abgebrochen.".to_string();
+            Poll::Result(Err(error)) => {
+                // Der Thread ist fertig, aber der Ordner ließ sich
+                // nicht lesen – Fehler in der Statuszeile zeigen.
+                self.set_error(error);
+                self.finish_scan();
             }
         }
     }
@@ -196,6 +273,16 @@ impl PlaylistApp {
     fn set_ok(&mut self, message: String) {
         self.status_error = false;
         self.status = message;
+    }
+
+    /// Deutlichen, kurz sichtbaren Hinweis einblenden (Toast).
+    fn show_toast(&mut self, title: impl Into<String>, detail: impl Into<String>, error: bool) {
+        self.toast = Some(Toast {
+            title: title.into(),
+            detail: detail.into(),
+            error,
+            until: Instant::now() + Duration::from_secs(5),
+        });
     }
 
     /// Zielpfad, Zwischenpfad, Playlisttitel und die zuletzt gesehene
@@ -266,30 +353,66 @@ impl PlaylistApp {
 
     /// Generieren-Button: Playlist aus den angehakten Ordnern schreiben.
     ///
-    /// Ablauf: relative Pfade aller angehakten Dateien bauen, Datei
-    /// schreiben (Fehler landen in der Statuszeile), Eingaben für den
-    /// nächsten Start merken und Erfolg mit Dateianzahl melden.
+    /// Ablauf: relative Pfade aller angehakten Dateien bauen, Zielpfad
+    /// bestimmen. Existiert die Datei bereits, wird erst nachgefragt
+    /// (`pending_generate`), sonst wird sofort geschrieben.
     fn generate(&mut self) {
         // Relative Pfade (inkl. Zwischenpfad) aus dem Baum sammeln.
         let lines = model::build_lines(&self.entries, &self.middle_path);
         if lines.is_empty() {
-            self.set_error("Bitte zuerst mindestens einen Ordner links anhaken.".to_string());
+            let msg = "Bitte zuerst mindestens einen Ordner links anhaken.".to_string();
+            self.set_error(msg.clone());
+            self.show_toast("Keine Dateien ausgewählt", msg, true);
             return;
         }
         let selected_albums = model::count_selected_own(&self.entries);
 
-        match model::generate_playlist(&self.target_dir, &self.playlist_title, &lines) {
-            Ok(path) => {
+        let out_path = match model::playlist_path(&self.target_dir, &self.playlist_title) {
+            Ok(path) => path,
+            Err(error) => {
+                self.set_error(error.clone());
+                self.show_toast("Playlist nicht erstellt", error, true);
+                return;
+            }
+        };
+
+        // Datei schon vorhanden? Dann erst nachfragen, nicht still ersetzen.
+        if out_path.exists() {
+            self.pending_generate = Some(PendingGenerate {
+                out_path,
+                lines,
+                selected_albums,
+            });
+            return;
+        }
+
+        self.write_playlist(out_path, lines, selected_albums);
+    }
+
+    /// Playlist tatsächlich schreiben (nach Bestätigung oder wenn sie neu ist).
+    fn write_playlist(&mut self, out_path: PathBuf, lines: Vec<String>, selected_albums: usize) {
+        match model::write_playlist(&out_path, &lines) {
+            Ok(()) => {
                 // Eingaben (inkl. Titel) für den nächsten Start merken.
                 let _ = self.persist_fields();
+                let detail = format!(
+                    "{}\n{} Dateien aus {} Ordnern",
+                    out_path.display(),
+                    lines.len(),
+                    selected_albums
+                );
                 self.set_ok(format!(
                     "Playlist erstellt: {} ({} Dateien aus {} Ordnern)",
-                    path.display(),
+                    out_path.display(),
                     lines.len(),
                     selected_albums
                 ));
+                self.show_toast("Playlist erstellt", detail, false);
             }
-            Err(error) => self.set_error(error),
+            Err(error) => {
+                self.set_error(error.clone());
+                self.show_toast("Playlist nicht erstellt", error, true);
+            }
         }
     }
 
@@ -457,6 +580,8 @@ fn render_folder_entry(ui: &mut egui::Ui, entry: &mut FolderEntry, query: &str) 
 
         let (rect, box_response) =
             ui.allocate_exact_size(egui::vec2(17.0, 17.0), egui::Sense::click());
+        // Kleiner Abstand zwischen Haken und Ordnername.
+        ui.add_space(4.0);
         let visuals = ui.visuals();
         let (fill, stroke_color) = match state {
             CheckState::Checked | CheckState::Partial => (accent(), accent()),
@@ -686,10 +811,44 @@ impl eframe::App for PlaylistApp {
         // Falls der Scan fertig ist: Baum und Status übernehmen.
         self.poll_scan();
 
+        // Per Drag-and-drop in das Fenster gezogene Ordner einlesen.
+        // egui/eframe meldet abgelegte Dateien über `dropped_files`;
+        // bei einer Datei wird deren Ordner als Quelle genommen.
+        let dropped: Vec<PathBuf> = ctx.input(|input| {
+            input
+                .raw
+                .dropped_files
+                .iter()
+                .filter_map(|file| file.path.clone())
+                .collect()
+        });
+        if let Some(path) = dropped
+            .iter()
+            .find(|path| path.is_dir())
+            .cloned()
+            .or_else(|| {
+                dropped
+                    .first()
+                    .and_then(|path| path.parent().map(|parent| parent.to_path_buf()))
+            })
+        {
+            self.start_scan_from(path);
+        }
+        // Wird gerade ein Ordner über das Fenster gezogen, zeigen wir
+        // dezent an, dass hier abgelegt werden kann.
+        let drop_hover = ctx.input(|input| !input.raw.hovered_files.is_empty());
+
         // Während des Ladens aktiv weiterzeichnen, damit die
         // Anzeige nicht stehen bleibt, bis der Thread meldet.
+        // Auch ein sichtbarer Toast braucht regelmäßige Frames,
+        // damit er nach Ablauf der Zeit automatisch verschwindet.
         if self.loading {
             ctx.request_repaint();
+        }
+        if let Some(toast) = &self.toast {
+            if Instant::now() < toast.until {
+                ctx.request_repaint_after(Duration::from_millis(200));
+            }
         }
 
         // Einstellungs-Vorschau gewinnt, sonst der gespeicherte Wert.
@@ -753,7 +912,14 @@ impl eframe::App for PlaylistApp {
         // ---------------------------------------------------------- Statusbar
         let status_text = self.status.clone();
         let status_error = self.status_error;
-        let library_path_text = self.settings.library_path.display().to_string();
+        // In der Statuszeile steht die Quelle, die tatsächlich in der
+        // Liste liegt – das kann ein abgelegter Ordner sein oder die
+        // konfigurierte Bibliothek.
+        let source_text = self
+            .scan_root
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "noch kein Ordner eingelesen".to_string());
         let total_files = model::count_tracks(&self.entries);
         let total_entries = model::count_nodes(&self.entries);
         egui::TopBottomPanel::bottom("status")
@@ -773,7 +939,9 @@ impl eframe::App for PlaylistApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         small_label(
                             ui,
-                            format!("{total_entries} Ordner · {total_files} Dateien · {library_path_text}"),
+                            format!(
+                                "{total_entries} Ordner · {total_files} Dateien · {source_text}"
+                            ),
                             muted,
                         );
                     });
@@ -870,9 +1038,33 @@ impl eframe::App for PlaylistApp {
                                 }
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                // „Neu laden“ wiederholt die zuletzt
+                                // eingelesene Quelle (Drop-Ordner oder
+                                // Bibliothek); ohne Quelle gilt die
+                                // definierte Bibliothek.
                                 if ui
                                     .add_enabled(!self.loading, egui::Button::new("↻ Neu laden"))
-                                    .on_hover_text("Bibliothek erneut einlesen")
+                                    .on_hover_text("Zuletzt eingelesenen Ordner erneut lesen")
+                                    .clicked()
+                                {
+                                    match self.scan_root.clone() {
+                                        Some(path) => self.start_scan_from(path),
+                                        None => self.start_scan(),
+                                    }
+                                }
+                                // Eigener Button für die in den
+                                // Einstellungen definierte Bibliothek –
+                                // unabhängig vom letzten Drop-Ordner.
+                                let library_tooltip = format!(
+                                    "Definierte Musikbibliothek einlesen:\n{}",
+                                    self.settings.library_path.display()
+                                );
+                                if ui
+                                    .add_enabled(
+                                        !self.loading,
+                                        egui::Button::new("Bibliothek einlesen"),
+                                    )
+                                    .on_hover_text(library_tooltip)
                                     .clicked()
                                 {
                                     self.start_scan();
@@ -885,19 +1077,38 @@ impl eframe::App for PlaylistApp {
                         if self.loading {
                             ui.horizontal(|ui| {
                                 ui.spinner();
-                                ui.label("Bibliothek wird eingelesen …");
+                                ui.label("Ordner wird eingelesen …");
                             });
-                            small_label(ui, self.settings.library_path.display().to_string(), muted);
-                        } else if self.entries.is_empty() {
-                            ui.label("Keine Musikordner gefunden.");
+                            let source = self
+                                .scan_root
+                                .as_ref()
+                                .map(|path| path.display().to_string())
+                                .unwrap_or_default();
+                            small_label(ui, source, muted);
+                        } else if self.scan_root.is_none() {
+                            // Startzustand: bewusst noch nichts eingelesen.
+                            ui.label("Noch kein Ordner eingelesen.");
+                            small_label(
+                                ui,
+                                "Musikordner in dieses Fenster ziehen –\nalternativ „Bibliothek einlesen“ anklicken.",
+                                muted,
+                            );
                             small_label(
                                 ui,
                                 format!(
-                                    "Bitte den Pfad der Bibliothek in den Einstellungen prüfen (⚙):\n{}",
+                                    "Definierte Bibliothek: {}",
                                     self.settings.library_path.display()
                                 ),
                                 muted,
                             );
+                        } else if self.entries.is_empty() {
+                            ui.label("Keine Musikordner gefunden.");
+                            let source = self
+                                .scan_root
+                                .as_ref()
+                                .map(|path| path.display().to_string())
+                                .unwrap_or_default();
+                            small_label(ui, format!("Im Ordner {} wurde keine Musik gefunden.", source), muted);
                         } else if visible_count == 0 {
                             ui.label(format!("Keine Ordner für „{}“.", self.search.trim()));
                             small_label(ui, "Suchtext ändern oder löschen.", muted);
@@ -1158,6 +1369,33 @@ impl eframe::App for PlaylistApp {
             });
         });
 
+        // Dezent anzeigen, dass hier ein Ordner abgelegt werden kann,
+        // solange eine Datei/ein Ordner über das Fenster gezogen wird.
+        if drop_hover {
+            egui::Window::new("drop-hint")
+                .collapsible(false)
+                .resizable(false)
+                .title_bar(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .frame(card_frame(dark))
+                .show(ctx, |ui| {
+                    ui.add_space(12.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            egui::RichText::new("Ordner hier ablegen")
+                                .size(18.0)
+                                .strong(),
+                        );
+                        small_label(
+                            ui,
+                            "Der Inhalt wird nach den bekannten Regeln eingelesen.",
+                            muted,
+                        );
+                    });
+                    ui.add_space(12.0);
+                });
+        }
+
         // Zielpfad, Zwischenpfad und Playlisttitel bei jeder Änderung
         // sofort speichern – so sind sie beim nächsten Start wieder da,
         // auch ohne „Generieren“.
@@ -1169,11 +1407,128 @@ impl eframe::App for PlaylistApp {
             self.generate();
         }
 
+        self.render_overwrite_confirm(ctx);
         self.render_settings(ctx);
+        self.render_toast(ctx);
     }
 }
 
 impl PlaylistApp {
+    /// Nachfrage, wenn die Ziel-`.m3u` schon existiert: Erst beim
+    /// Bestätigen wird überschrieben, sonst passiert nichts.
+    fn render_overwrite_confirm(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.pending_generate.as_ref() else {
+            return;
+        };
+        let path_text = pending.out_path.display().to_string();
+        let mut overwrite = false;
+        let mut cancel = false;
+
+        egui::Window::new("Datei existiert bereits")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.set_width(460.0);
+                ui.label(egui::RichText::new("Die Playlist-Datei gibt es schon.").strong());
+                ui.add_space(6.0);
+                ui.label("Soll die bestehende Datei überschrieben werden?");
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new(path_text).monospace().size(11.5));
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Abbrechen").clicked() {
+                        cancel = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let overwrite_btn =
+                            egui::Button::new(egui::RichText::new("Überschreiben").strong())
+                                .fill(accent())
+                                .stroke(Stroke::new(1.0_f32, accent()));
+                        if ui.add(overwrite_btn).clicked() {
+                            overwrite = true;
+                        }
+                    });
+                });
+            });
+
+        // Escape wie Abbrechen.
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        }
+
+        if cancel {
+            self.pending_generate = None;
+            self.set_ok(
+                "Erstellen abgebrochen – bestehende Datei wurde nicht überschrieben.".to_string(),
+            );
+        } else if overwrite {
+            if let Some(pending) = self.pending_generate.take() {
+                self.write_playlist(pending.out_path, pending.lines, pending.selected_albums);
+            }
+        }
+    }
+
+    /// Deutlicher Hinweis unten rechts, der nach ein paar Sekunden
+    /// von selbst verschwindet (kein Klick nötig).
+    fn render_toast(&mut self, ctx: &egui::Context) {
+        let Some(toast) = self.toast.as_ref() else {
+            return;
+        };
+        if Instant::now() >= toast.until {
+            self.toast = None;
+            return;
+        }
+
+        let (bg, border, title_color) = if toast.error {
+            (
+                Color32::from_rgb(90, 35, 35),
+                Color32::from_rgb(180, 80, 80),
+                Color32::from_rgb(255, 170, 170),
+            )
+        } else {
+            (
+                Color32::from_rgb(35, 78, 48),
+                Color32::from_rgb(90, 170, 110),
+                Color32::from_rgb(180, 255, 190),
+            )
+        };
+        let text_color = Color32::from_gray(235);
+        let detail = toast.detail.clone();
+        let title = toast.title.clone();
+
+        egui::Area::new(egui::Id::new("generate-toast"))
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-18.0, -18.0))
+            .order(egui::Order::Foreground)
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame {
+                    fill: bg,
+                    stroke: Stroke::new(1.0_f32, border),
+                    rounding: Rounding::same(8.0),
+                    inner_margin: egui::Margin::symmetric(16.0, 12.0),
+                    shadow: Shadow {
+                        offset: egui::vec2(0.0, 2.0),
+                        blur: 10.0,
+                        spread: 2.0,
+                        color: Color32::from_black_alpha(80),
+                    },
+                    ..Default::default()
+                }
+                .show(ui, |ui| {
+                    ui.set_max_width(420.0);
+                    ui.label(
+                        egui::RichText::new(title)
+                            .size(15.0)
+                            .strong()
+                            .color(title_color),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(detail).size(12.0).color(text_color));
+                });
+            });
+    }
+
     /// Das Zahnrad-Fenster: Musikbibliothek und Design.
     /// Der Design-Radio stellt die Vorschau sofort um; „Abbrechen"
     /// verwirft sie (nächster Frame nimmt wieder den gespeicherten Wert).
@@ -1308,7 +1663,10 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("PlaylistGenerator")
         .with_inner_size([1020.0, 700.0])
-        .with_min_inner_size([760.0, 540.0]);
+        .with_min_inner_size([760.0, 540.0])
+        // Windows: Drag-and-drop aktivieren, sonst bleiben abgelegte
+        // Ordner in `RawInput::dropped_files` unsichtbar.
+        .with_drag_and_drop(true);
     // Zuletzt gespeicherte Fensterposition/-größe wiederherstellen.
     if let (Some(width), Some(height)) = (settings.window_width, settings.window_height) {
         if width >= 300 && height >= 200 {

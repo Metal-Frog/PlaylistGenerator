@@ -29,6 +29,14 @@ cargo build --release # fertige EXE unter target\release\
 
 ## So bedient sie sich
 
+0. **Beim Start wird nichts automatisch eingelesen.** Die Liste bleibt
+   leer, bis du einen Ordner **per Drag-and-drop in das Fenster ziehst**
+   (z. B. `D:\Cloud\_Transfer\_Music`) – dann wird genau dieser Inhalt
+   nach den bekannten Regeln aufgelistet. Alternativ liest der Button
+   **„Bibliothek einlesen“** die in den Einstellungen definierte
+   Musikbibliothek. „↻ Neu laden“ wiederholt die zuletzt verwendete
+   Quelle (Drop-Ordner oder Bibliothek). Beim Überfahren des Fensters
+   mit einem Ordner erscheint ein Hinweis zum Ablegen.
 1. **Links** steht der Ordnerbaum mit Checkboxen: Elternordner werden
    angezeigt, ihre Unterordner eingerückt darunter (inkl. Jahreszahl).
    Ein Haken am Elternordner schaltet alle Unterordner mit ein bzw. aus
@@ -36,9 +44,10 @@ cargo build --release # fertige EXE unter target\release\
    darüber **filtert** die Liste (Groß-/Kleinschreibung egal, findet
    auch über die Jahreszahl im Ordnernamen). „Alle sichtbaren /
    Keine sichtbaren / Umkehren“ wirken auf die gerade angezeigte
-   (gefilterte) Liste, „↻ Neu laden“ liest die Bibliothek erneut ein.
-   Die **Trennlinie zwischen linker und rechter Karte** lässt sich per
-   Maus ziehen – die Breite wird gespeichert.
+   (gefilterte) Liste. Die **Trennlinie zwischen linker und rechter
+   Karte** lässt sich per Maus ziehen – die Breite wird gespeichert.
+   In der Statuszeile steht immer der Ordner, der aktuell in der Liste
+   liegt.
 2. **Zwischenpfad** (optional): wird jedem relativen Pfad vorangestellt,
    z. B. `zwischenpfad\Balance Of Power\2024 - Balance Of Power - Fresh From The Abyss\01 - ….mp3`.
    Leer lassen = Pfad beginnt direkt mit dem obersten Ordnernamen.

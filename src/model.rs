@@ -658,6 +658,18 @@ pub fn playlist_filename(title_input: &str) -> Result<String, String> {
     }
 }
 
+/// Vollständigen Zielpfad (`Zielordner` + `Playlisttitel.m3u`) berechnen,
+/// ohne etwas zu schreiben. Dient der Oberfläche für die Vorschau und
+/// für die Nachfrage, ob eine bestehende Datei überschrieben werden soll.
+pub fn playlist_path(target_dir: &str, title_input: &str) -> Result<PathBuf, String> {
+    let target_trimmed = target_dir.trim().trim_matches('"').trim();
+    if target_trimmed.is_empty() {
+        return Err("Bitte einen Zielpfad angeben (Ordner für die Playlist).".to_string());
+    }
+    let target = PathBuf::from(target_trimmed);
+    Ok(target.join(playlist_filename(title_input)?))
+}
+
 /// Die relativen Pfade aller angehakten Dateien bauen, z. B.
 /// `zwischenpfad\Balance Of Power\2024 - Balance Of Power - Fresh From The Abyss\01 - ....mp3`
 /// (ohne Zwischenpfad entsprechend ohne den ersten Teil).
@@ -677,32 +689,36 @@ pub fn generate_playlist(
     title_input: &str,
     lines: &[String],
 ) -> Result<PathBuf, String> {
+    let out_path = playlist_path(target_dir, title_input)?;
+    write_playlist(&out_path, lines)?;
+    Ok(out_path)
+}
+
+/// Playlist-Inhalt in eine konkrete Datei schreiben (vorhandene Datei
+/// wird ersetzt). Der Zielordner wird bei Bedarf angelegt.
+pub fn write_playlist(out_path: &Path, lines: &[String]) -> Result<(), String> {
     if lines.is_empty() {
         return Err("Keine Dateien – bitte mindestens einen Ordner anhaken.".to_string());
     }
-    let target_trimmed = target_dir.trim().trim_matches('"').trim();
-    if target_trimmed.is_empty() {
-        return Err("Bitte einen Zielpfad angeben (Ordner für die Playlist).".to_string());
+    if let Some(parent) = out_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "Zielordner konnte nicht erstellt werden ({}): {e}",
+                parent.display()
+            )
+        })?;
     }
-    let target = PathBuf::from(target_trimmed);
-    fs::create_dir_all(&target).map_err(|e| {
-        format!(
-            "Zielordner konnte nicht erstellt werden ({}): {e}",
-            target.display()
-        )
-    })?;
 
-    let out_path = target.join(playlist_filename(title_input)?);
     let mut content = String::from("#EXTM3U\r\n");
     content.push_str(&lines.join("\r\n"));
     content.push_str("\r\n");
-    fs::write(&out_path, content).map_err(|e| {
+    fs::write(out_path, content).map_err(|e| {
         format!(
             "Playlist konnte nicht gespeichert werden ({}): {e}",
             out_path.display()
         )
     })?;
-    Ok(out_path)
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
