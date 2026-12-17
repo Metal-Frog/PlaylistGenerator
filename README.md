@@ -31,7 +31,7 @@ cargo build --release # fertige EXE unter target\release\
 
 0. **Beim Start wird nichts automatisch eingelesen.** Die Liste bleibt
    leer, bis du einen Ordner **per Drag-and-drop in das Fenster ziehst**
-   (z. B. `D:\Cloud\_Transfer\_Music`) – dann wird genau dieser Inhalt
+   (z. B. `D:\Pfad\Musik`) – dann wird genau dieser Inhalt
    nach den bekannten Regeln aufgelistet. Alternativ liest der Button
    **„Bibliothek einlesen“** die in den Einstellungen definierte
    Musikbibliothek. „↻ Neu laden“ wiederholt die zuletzt verwendete
@@ -49,7 +49,7 @@ cargo build --release # fertige EXE unter target\release\
    In der Statuszeile steht immer der Ordner, der aktuell in der Liste
    liegt.
 2. **Zwischenpfad** (optional): wird jedem relativen Pfad vorangestellt,
-   z. B. `zwischenpfad\Balance Of Power\2024 - Balance Of Power - Fresh From The Abyss\01 - ….mp3`.
+   z. B. `zwischenpfad\Band\2024 - Band - Album\01 - ….mp3`.
    Leer lassen = Pfad beginnt direkt mit dem obersten Ordnernamen.
 3. **Zielpfad**: Ordner, in den die `.m3u` geschrieben wird. Der
    **„…“-Button** öffnet die Ordnerauswahl.
@@ -59,7 +59,7 @@ cargo build --release # fertige EXE unter target\release\
    zeigt unten in der Statuszeile den vollständigen Pfad. Die Vorschau
    rechts zeigt vorher den Anfang der Datei.
 6. Das **Zahnrad oben rechts** öffnet die **Programmeinstellungen**:
-   Pfad der Musikbibliothek (Standard: `\\kelpinas2\music`, ebenfalls
+   Pfad der Musikbibliothek (Standard: `\\server\music`, ebenfalls
    mit „…“-Ordnerauswahl) und **Design Hell/Dunkel**. Der Wechsel
    wirkt sofort und wird gespeichert. Zusätzlich gibt es den
    ☀/☾-Knopf in der Titelzeile für einen schnellen Wechsel.
@@ -139,14 +139,17 @@ das Fenster wie „Abbrechen“.
 
 ## Sprachen
 
-Die Oberfläche ist **zweisprachig (Deutsch/Englisch)**; beim ersten Start
-wird die Systemsprache verwendet, danach gilt die gespeicherte Wahl.
+Die Oberfläche ist **viersprachig (Deutsch, Englisch, Französisch,
+Italienisch)**; beim ersten Start wird die Systemsprache verwendet,
+danach gilt die gespeicherte Wahl.
 
-- **Schnellwechsel:** der `DE`/`EN`-Knopf in der Titelleiste (zeigt die
-  jeweils *andere* Sprache).
-- **explizit:** Zahnrad → **Sprache** → `Deutsch` / `English` → Speichern.
+- **Schnellwechsel:** das kleine Sprach-Dropdown in der Titelleiste
+  (`DE`, `EN`, `FR`, `IT`) – die aktuelle Sprache steht oben abgekürzt.
+- **explizit:** Zahnrad → **Sprache** → `Deutsch` / `English` / `Français` /
+  `Italiano` → Speichern.
 
-Die Übersetzungen liegen in `i18n/{de-DE,en-US}/main.ftl`. Neue Sprachen
+Die Übersetzungen liegen in
+`i18n/{de-DE,en-US,fr-FR,it-IT}/main.ftl`. Neue Sprachen
 einfach als weiteres Verzeichnis mit `main.ftl` anlegen und in
 `src/i18n.rs` in `LANGUAGES` eintragen. `de-DE` ist die Fallback-Sprache:
 jede Nachricht muss dort vorhanden sein. Das `fl!()`-Makro prüft
@@ -162,7 +165,9 @@ E:\Rust\Playlistgenerator\
 ├── assets\icon.png        App-Symbol
 ├── i18n\
 │   ├── de-DE\main.ftl     Deutsch (Fallback, vollständig)
-│   └── en-US\main.ftl     Englisch
+│   ├── en-US\main.ftl     Englisch
+│   ├── fr-FR\main.ftl     Französisch
+│   └── it-IT\main.ftl     Italienisch
 ├── src\
 │   ├── lib.rs             Module: i18n + model
 │   ├── i18n.rs            Fluent-Loader, Sprachwechsel, fl!()-Makro

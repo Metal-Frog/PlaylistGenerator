@@ -29,7 +29,12 @@ const DOMAIN: &str = "main";
 pub const FALLBACK_LANGUAGE: &str = "de-DE";
 
 /// Unterstützte Sprachen: (Sprachkennung, Anzeigename).
-pub const LANGUAGES: &[(&str, &str)] = &[("de-DE", "Deutsch"), ("en-US", "English")];
+pub const LANGUAGES: &[(&str, &str)] = &[
+    ("de-DE", "Deutsch"),
+    ("en-US", "English"),
+    ("fr-FR", "Français"),
+    ("it-IT", "Italiano"),
+];
 
 /// Eingebettete Übersetzungsdateien.
 #[derive(RustEmbed)]
@@ -73,12 +78,32 @@ pub fn language_name(language: &str) -> &'static str {
 pub fn detect_system_language() -> String {
     let locale = sys_locale::get_locale().unwrap_or_default().to_lowercase();
     if locale.starts_with("de") {
-        "de-DE".to_string()
+        "de-DE"
     } else if locale.starts_with("en") {
-        "en-US".to_string()
+        "en-US"
+    } else if locale.starts_with("fr") {
+        "fr-FR"
+    } else if locale.starts_with("it") {
+        "it-IT"
     } else {
-        FALLBACK_LANGUAGE.to_string()
+        FALLBACK_LANGUAGE
     }
+    .to_string()
+}
+
+/// Nächste Sprache im Kreislauf (für den Schnellumschalter).
+pub fn next_language(current: &str) -> &'static str {
+    let position = LANGUAGES.iter().position(|(id, _)| *id == current);
+    let next = match position {
+        Some(index) => (index + 1) % LANGUAGES.len(),
+        None => 0,
+    };
+    LANGUAGES[next].0
+}
+
+/// Zwei-Buchstaben-Kürzel für den Schnellumschalter (`DE`, `EN`, …).
+pub fn language_code(language: &str) -> String {
+    language.chars().take(2).flat_map(char::to_uppercase).collect()
 }
 
 /// Aktive Sprache umstellen. Die Fallback-Sprache bleibt als Second
@@ -140,5 +165,45 @@ mod tests {
 
         // Fallback wiederherstellen, damit andere Tests unbeeinflusst laufen.
         set_language("de-DE").expect("Deutsch wiederherstellen");
+    }
+
+    #[test]
+    fn every_language_has_all_messages() {
+        fn lang_id(id: &str) -> LanguageIdentifier {
+            id.parse().expect("gültige Sprachkennung")
+        }
+        fn message_ids(language: &str) -> Vec<String> {
+            LOADER.with_message_iter(&lang_id(language), |messages| {
+                messages.map(|message| message.id.name.to_string()).collect()
+            })
+        }
+
+        set_language(FALLBACK_LANGUAGE).expect("Fallback laden");
+        let expected = message_ids(FALLBACK_LANGUAGE);
+        assert!(!expected.is_empty(), "Fallback darf nicht leer sein");
+
+        for (id, _) in LANGUAGES {
+            set_language(id).unwrap_or_else(|error| panic!("{id}: {error}"));
+            assert_eq!(
+                message_ids(id),
+                expected,
+                "{id} hat nicht dieselben Nachrichten-IDs wie der Fallback"
+            );
+        }
+
+        set_language(FALLBACK_LANGUAGE).expect("Deutsch wiederherstellen");
+    }
+
+    #[test]
+    fn language_cycle_covers_all_supported_languages() {
+        let mut current = FALLBACK_LANGUAGE.to_string();
+        for (id, _) in LANGUAGES.iter().skip(1) {
+            current = next_language(&current).to_string();
+            assert_eq!(current, *id);
+        }
+        current = next_language(&current).to_string();
+        assert_eq!(current, LANGUAGES[0].0);
+        assert_eq!(language_code("fr-FR"), "FR");
+        assert_eq!(language_code("it-IT"), "IT");
     }
 }

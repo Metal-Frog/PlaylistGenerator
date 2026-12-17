@@ -108,6 +108,8 @@ theme-dark = ☾ Dunkel
 section-language = SPRACHE
 lang-de = Deutsch
 lang-en = English
+lang-fr = Français
+lang-it = Italiano
 btn-save = Speichern
 
 ## Fehlermeldungen der Datenschicht

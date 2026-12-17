@@ -369,16 +369,6 @@ impl PlaylistApp {
         }
     }
 
-    /// Schnellumschalter in der Titelleiste: DE ↔ EN.
-    fn toggle_language(&mut self) {
-        let next = if self.settings.language.starts_with("de") {
-            "en-US"
-        } else {
-            "de-DE"
-        };
-        self.switch_language(next);
-    }
-
     /// Einstellungsfenster öffnen: Aktuelle Werte in die Entwurfs-
     /// felder kopieren, damit „Abbrechen“ nichts verändert.
     fn open_settings(&mut self) {
@@ -942,18 +932,29 @@ impl eframe::App for PlaylistApp {
                         {
                             self.toggle_theme();
                         }
-                        // Schneller Sprachwechsel: Zeigt die Zielsprache.
-                        let language_label = if self.settings.language.starts_with("de") {
-                            "EN"
-                        } else {
-                            "DE"
-                        };
-                        if ui
-                            .button(language_label)
-                            .on_hover_text(fl!("section-language"))
-                            .clicked()
-                        {
-                            self.toggle_language();
+                        // Kleines Sprach-Dropdown mit allen Sprachen.
+                        let current_language = self.settings.language.clone();
+                        let mut picked_language: Option<&'static str> = None;
+                        egui::ComboBox::from_id_salt("titlebar-language")
+                            .selected_text(i18n::language_code(&current_language))
+                            .width(52.0)
+                            .show_ui(ui, |ui| {
+                                for (id, _) in i18n::LANGUAGES {
+                                    let label = format!(
+                                        "{} · {}",
+                                        i18n::language_code(id),
+                                        i18n::language_name(id)
+                                    );
+                                    if ui
+                                        .selectable_label(current_language == *id, label)
+                                        .clicked()
+                                    {
+                                        picked_language = Some(*id);
+                                    }
+                                }
+                            });
+                        if let Some(id) = picked_language {
+                            self.switch_language(id);
                         }
                     });
                 });

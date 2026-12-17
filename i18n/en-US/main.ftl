@@ -108,6 +108,8 @@ theme-dark = ☾ Dark
 section-language = LANGUAGE
 lang-de = Deutsch
 lang-en = English
+lang-fr = Français
+lang-it = Italiano
 btn-save = Save
 
 ## Data layer errors

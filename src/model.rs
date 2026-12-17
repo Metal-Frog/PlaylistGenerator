@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use crate::fl;
 
 /// Standard-Bibliothek, wenn noch nichts in den Einstellungen steht.
-pub const DEFAULT_LIBRARY_PATH: &str = r"\\kelpinas2\music";
+pub const DEFAULT_LIBRARY_PATH: &str = r"\\server\music";
 
 /// Datei-Endungen, die als Musikdatei gelten (ohne Punkt, klein).
 pub const AUDIO_EXTENSIONS: &[&str] = &[
