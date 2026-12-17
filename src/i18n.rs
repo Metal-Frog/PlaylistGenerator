@@ -146,9 +146,14 @@ macro_rules! fl {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    // Der Loader ist global; die Tests dürfen ihn nicht gleichzeitig umstellen.
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn switching_language_changes_messages_and_keeps_args() {
+        let _guard = TEST_LOCK.lock().unwrap();
         set_language("de-DE").expect("Deutsch laden");
         assert_eq!(crate::fl!("btn-generate"), "Generieren");
         assert_eq!(
@@ -169,6 +174,7 @@ mod tests {
 
     #[test]
     fn every_language_has_all_messages() {
+        let _guard = TEST_LOCK.lock().unwrap();
         fn lang_id(id: &str) -> LanguageIdentifier {
             id.parse().expect("gültige Sprachkennung")
         }
@@ -196,6 +202,7 @@ mod tests {
 
     #[test]
     fn language_cycle_covers_all_supported_languages() {
+        let _guard = TEST_LOCK.lock().unwrap();
         let mut current = FALLBACK_LANGUAGE.to_string();
         for (id, _) in LANGUAGES.iter().skip(1) {
             current = next_language(&current).to_string();
