@@ -1,6 +1,6 @@
 [package]
 name = "PlaylistGenerator"
-version = "0.1.0"
+version = "0.2.0"
 description = "Windows-App: Aus Musikordnern eine .m3u-Playlist mit relativen Pfaden erzeugen"
 edition = "2021"
 rust-version = "1.80"
@@ -20,6 +20,13 @@ serde_json = "1"
 eframe = { version = "0.30.0", features = ["persistence"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 rfd = "0.18"
+
+# Mehrsprachigkeit (Fluent, zur Compile-Zeit geprüft und eingebettet)
+i18n-embed = { version = "0.16", features = ["fluent-system"] }
+i18n-embed-fl = "0.10"
+rust-embed = { version = "8", features = ["debug-embed"] }
+unic-langid = "0.9"
+sys-locale = "0.3"
 
 [profile.release]
 strip = true

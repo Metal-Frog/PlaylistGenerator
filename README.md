@@ -22,7 +22,7 @@ benötigt – die App ist ein einzelnes natives Programm.
 ```powershell
 cd E:\Rust\Playlistgenerator
 
-cargo test            # 10 Tests der Datenschicht (Scan, Pfade, M3U, Einstellungen)
+cargo test            # 11 Tests (Scan, Pfade, M3U, Einstellungen, Sprachwechsel)
 cargo run             # Entwicklung starten
 cargo build --release # fertige EXE unter target\release\
 ```
@@ -137,14 +137,35 @@ eingestellten Kartenbreite (`left_ratio`) sowie Fensterposition und
 wiederhergestellt. In den Einstellungen schließt die **Escape-Taste**
 das Fenster wie „Abbrechen“.
 
+## Sprachen
+
+Die Oberfläche ist **zweisprachig (Deutsch/Englisch)**; beim ersten Start
+wird die Systemsprache verwendet, danach gilt die gespeicherte Wahl.
+
+- **Schnellwechsel:** der `DE`/`EN`-Knopf in der Titelleiste (zeigt die
+  jeweils *andere* Sprache).
+- **explizit:** Zahnrad → **Sprache** → `Deutsch` / `English` → Speichern.
+
+Die Übersetzungen liegen in `i18n/{de-DE,en-US}/main.ftl`. Neue Sprachen
+einfach als weiteres Verzeichnis mit `main.ftl` anlegen und in
+`src/i18n.rs` in `LANGUAGES` eintragen. `de-DE` ist die Fallback-Sprache:
+jede Nachricht muss dort vorhanden sein. Das `fl!()`-Makro prüft
+Nachrichten-IDs und Argumente bereits beim Kompilieren; die Dateien
+werden ins Binary eingebettet (`rust-embed`).
+
 ## Projektstruktur
 
 ```text
 E:\Rust\Playlistgenerator\
 ├── Cargo.toml
+├── i18n.toml              Fallback-Sprache, Fluent-Konfiguration
 ├── assets\icon.png        App-Symbol
+├── i18n\
+│   ├── de-DE\main.ftl     Deutsch (Fallback, vollständig)
+│   └── en-US\main.ftl     Englisch
 ├── src\
-│   ├── lib.rs             nur Verweis auf die Datenschicht
+│   ├── lib.rs             Module: i18n + model
+│   ├── i18n.rs            Fluent-Loader, Sprachwechsel, fl!()-Makro
 │   ├── model.rs           Bibliothek scannen, Filter, Pfade, .m3u schreiben,
 │   │                      Einstellungen + Tests
 │   └── main.rs            egui-Oberfläche (MailCraft-Grau wie EspansoGUI-egui)

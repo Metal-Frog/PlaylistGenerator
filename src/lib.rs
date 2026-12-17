@@ -14,4 +14,5 @@
 //! - `model::scan_library` – Bibliothek von der Platte/NAS lesen.
 //! - `model::build_lines` / `generate_playlist` – `.m3u` erzeugen.
 
+pub mod i18n;
 pub mod model;

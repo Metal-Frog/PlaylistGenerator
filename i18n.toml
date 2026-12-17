@@ -1,0 +1,8 @@
+# Fallback-Sprache: alle Nachrichten müssen hier vorhanden sein.
+# Sie wird auch verwendet, wenn eine Übersetzung fehlt.
+fallback_language = "de-DE"
+
+[fluent]
+# assets_dir/{Sprache}/{domain}.ftl
+assets_dir = "i18n"
+domain = "main"

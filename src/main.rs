@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, Rounding, Shadow, Stroke};
 use playlist_generator_lib::model::{self, CheckState, FolderEntry, Settings};
+use playlist_generator_lib::{fl, i18n};
 
 /// App-Icon für die Windows-Titelzeile (wird beim Start geladen).
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
@@ -116,6 +117,8 @@ struct PlaylistApp {
     settings_open: bool,
     settings_draft_path: String,
     settings_draft_dark: bool,
+    /// Entwurf der Sprachauswahl im Einstellungsfenster.
+    settings_draft_language: String,
 }
 
 impl PlaylistApp {
@@ -126,6 +129,7 @@ impl PlaylistApp {
     /// ein per Drag-and-drop abgelegter Ordner oder ein Klick auf
     /// „Bibliothek einlesen“ füllt sie (kein automatischer Start-Scan).
     fn new(settings: Settings) -> Self {
+        let language = settings.language.clone();
         Self {
             dark: settings.dark,
             middle_path: settings.middle_path.clone(),
@@ -137,13 +141,14 @@ impl PlaylistApp {
             pending_scan: None,
             last_window_rect: None,
             search: String::new(),
-            status: "Ordner in das Fenster ziehen oder „Bibliothek einlesen“ klicken".to_string(),
+            status: fl!("status-initial").to_string(),
             status_error: false,
             loading: false,
             scan_receiver: None,
             settings_open: false,
             settings_draft_path: String::new(),
             settings_draft_dark: false,
+            settings_draft_language: language,
             toast: None,
             pending_generate: None,
         }
@@ -182,7 +187,7 @@ impl PlaylistApp {
         self.scan_root = Some(path.clone());
         self.loading = true;
         self.status_error = false;
-        self.status = format!("Ordner wird eingelesen: {} …", path.display());
+        self.status = fl!("scanning", path = path.display().to_string());
     }
 
     /// Scan als beendet markieren und – falls währenddessen ein neuer
@@ -226,7 +231,7 @@ impl PlaylistApp {
             Poll::NoScan | Poll::Waiting => {}
             // Thread unerwartet beendet.
             Poll::Failed => {
-                self.set_error("Einlesen des Ordners ist abgebrochen.".to_string());
+                self.set_error(fl!("scan-aborted").to_string());
                 self.finish_scan();
             }
             Poll::Result(Ok(entries)) => {
@@ -246,9 +251,11 @@ impl PlaylistApp {
                     .map(|path| path.display().to_string())
                     .unwrap_or_default();
                 self.status_error = false;
-                self.status = format!(
-                    "{} Ordner eingelesen · {} Dateien · {}",
-                    folders, files, source
+                self.status = fl!(
+                    "scan-done",
+                    folders = folders.to_string(),
+                    files = files.to_string(),
+                    source = source
                 );
                 self.finish_scan();
             }
@@ -343,11 +350,41 @@ impl PlaylistApp {
         }
     }
 
+    /// Sprache umstellen, dauerhaft speichern und die bereits
+    /// erzeugten Statusmeldungen in der neuen Sprache neu setzen.
+    fn switch_language(&mut self, language: &str) {
+        if language == self.settings.language {
+            return;
+        }
+        if let Err(error) = i18n::set_language(language) {
+            self.set_error(error);
+            return;
+        }
+        self.settings.language = language.to_string();
+        self.settings_draft_language = language.to_string();
+        self.status = fl!("status-initial");
+        self.status_error = false;
+        if let Err(error) = self.persist_fields() {
+            self.set_error(error);
+        }
+    }
+
+    /// Schnellumschalter in der Titelleiste: DE ↔ EN.
+    fn toggle_language(&mut self) {
+        let next = if self.settings.language.starts_with("de") {
+            "en-US"
+        } else {
+            "de-DE"
+        };
+        self.switch_language(next);
+    }
+
     /// Einstellungsfenster öffnen: Aktuelle Werte in die Entwurfs-
     /// felder kopieren, damit „Abbrechen“ nichts verändert.
     fn open_settings(&mut self) {
         self.settings_draft_path = self.settings.library_path.to_string_lossy().to_string();
         self.settings_draft_dark = self.dark;
+        self.settings_draft_language = self.settings.language.clone();
         self.settings_open = true;
     }
 
@@ -360,9 +397,9 @@ impl PlaylistApp {
         // Relative Pfade (inkl. Zwischenpfad) aus dem Baum sammeln.
         let lines = model::build_lines(&self.entries, &self.middle_path);
         if lines.is_empty() {
-            let msg = "Bitte zuerst mindestens einen Ordner links anhaken.".to_string();
+            let msg = fl!("error-no-folder-selected").to_string();
             self.set_error(msg.clone());
-            self.show_toast("Keine Dateien ausgewählt", msg, true);
+            self.show_toast(fl!("toast-no-files-title"), msg, true);
             return;
         }
         let selected_albums = model::count_selected_own(&self.entries);
@@ -371,7 +408,7 @@ impl PlaylistApp {
             Ok(path) => path,
             Err(error) => {
                 self.set_error(error.clone());
-                self.show_toast("Playlist nicht erstellt", error, true);
+                self.show_toast(fl!("toast-not-created-title"), error, true);
                 return;
             }
         };
@@ -395,23 +432,23 @@ impl PlaylistApp {
             Ok(()) => {
                 // Eingaben (inkl. Titel) für den nächsten Start merken.
                 let _ = self.persist_fields();
-                let detail = format!(
-                    "{}\n{} Dateien aus {} Ordnern",
-                    out_path.display(),
-                    lines.len(),
-                    selected_albums
+                let detail = fl!(
+                    "toast-created-detail",
+                    path = out_path.display().to_string(),
+                    files = lines.len().to_string(),
+                    folders = selected_albums.to_string()
                 );
-                self.set_ok(format!(
-                    "Playlist erstellt: {} ({} Dateien aus {} Ordnern)",
-                    out_path.display(),
-                    lines.len(),
-                    selected_albums
+                self.set_ok(fl!(
+                    "status-created",
+                    path = out_path.display().to_string(),
+                    files = lines.len().to_string(),
+                    folders = selected_albums.to_string()
                 ));
-                self.show_toast("Playlist erstellt", detail, false);
+                self.show_toast(fl!("toast-created-title"), detail, false);
             }
             Err(error) => {
                 self.set_error(error.clone());
-                self.show_toast("Playlist nicht erstellt", error, true);
+                self.show_toast(fl!("toast-not-created-title"), error, true);
             }
         }
     }
@@ -421,7 +458,7 @@ impl PlaylistApp {
     /// nicht alles in jedem Frame neu gebaut wird.
     fn preview_text(&self) -> String {
         if self.loading {
-            return "Bibliothek wird eingelesen …".to_string();
+            return fl!("preview-loading").to_string();
         }
         let middle = model::normalize_middle_path(&self.middle_path);
         let mut out = String::from("#EXTM3U");
@@ -465,9 +502,8 @@ impl PlaylistApp {
             }
         }
         if shown == 0 {
-            out.push_str(
-                "\n\nNoch keine Ordner angehakt.\nLinks Ordner auswählen –\nhier steht dann der Anfang der Datei.",
-            );
+            out.push_str("\n\n");
+            out.push_str(&fl!("preview-empty"));
         }
         out
     }
@@ -477,7 +513,7 @@ impl PlaylistApp {
         let target = self.target_dir.trim();
         let file = match model::playlist_filename(&self.playlist_title) {
             Ok(name) => name,
-            Err(_) => "Playlisttitel.m3u".to_string(),
+            Err(_) => fl!("file-placeholder").to_string(),
         };
         if target.is_empty() {
             file
@@ -493,7 +529,7 @@ impl PlaylistApp {
 /// der Dialog dort; sonst startet er im Standardordner. `None` heißt:
 /// Auswahl abgebrochen, das Feld bleibt unverändert.
 fn pick_folder(initial: &str) -> Option<PathBuf> {
-    let mut dialog = rfd::FileDialog::new().set_title("Ordner auswählen");
+    let mut dialog = rfd::FileDialog::new().set_title(fl!("folder-picker-title"));
 
     let initial_path = PathBuf::from(initial.trim());
     if initial_path.is_dir() {
@@ -562,15 +598,16 @@ fn render_folder_entry(ui: &mut egui::Ui, entry: &mut FolderEntry, query: &str) 
     let state = entry.check_state();
 
     // Tooltip: voller Pfad plus Dateianzahlen (insgesamt / direkt).
-    let mut tooltip = format!(
-        "{}\n{} Datei(en) darunter",
-        entry.folder_path.display(),
-        entry.total_track_count()
+    let mut tooltip = fl!(
+        "folder-tooltip",
+        path = entry.folder_path.display().to_string(),
+        count = entry.total_track_count().to_string()
     );
     if !entry.tracks.is_empty() {
-        tooltip.push_str(&format!(
-            "\n{} Datei(en) direkt in diesem Ordner",
-            entry.tracks.len()
+        tooltip.push('\n');
+        tooltip.push_str(&fl!(
+            "folder-tooltip-direct",
+            count = entry.tracks.len().to_string()
         ));
     }
 
@@ -886,24 +923,37 @@ impl eframe::App for PlaylistApp {
                     // beiden Leisten nicht doppeln.
                     small_label(
                         ui,
-                        "Musikordner auswählen · Playlist (.m3u) erzeugen",
+                        fl!("app-subtitle"),
                         muted,
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // Zahnrad: Programmeinstellungen (Bibliothek + Design).
                         if ui
-                            .button("⚙ Einstellungen")
-                            .on_hover_text("Programmeinstellungen öffnen")
+                            .button(fl!("settings-button"))
+                            .on_hover_text(fl!("settings-button-tooltip"))
                             .clicked()
                         {
                             self.open_settings();
                         }
                         if ui
                             .button(if self.dark { "☀" } else { "☾" })
-                            .on_hover_text("Design wechseln (hell/dunkel)")
+                            .on_hover_text(fl!("theme-toggle-tooltip"))
                             .clicked()
                         {
                             self.toggle_theme();
+                        }
+                        // Schneller Sprachwechsel: Zeigt die Zielsprache.
+                        let language_label = if self.settings.language.starts_with("de") {
+                            "EN"
+                        } else {
+                            "DE"
+                        };
+                        if ui
+                            .button(language_label)
+                            .on_hover_text(fl!("section-language"))
+                            .clicked()
+                        {
+                            self.toggle_language();
                         }
                     });
                 });
@@ -919,7 +969,7 @@ impl eframe::App for PlaylistApp {
             .scan_root
             .as_ref()
             .map(|path| path.display().to_string())
-            .unwrap_or_else(|| "noch kein Ordner eingelesen".to_string());
+            .unwrap_or_else(|| fl!("source-none").to_string());
         let total_files = model::count_tracks(&self.entries);
         let total_entries = model::count_nodes(&self.entries);
         egui::TopBottomPanel::bottom("status")
@@ -939,8 +989,11 @@ impl eframe::App for PlaylistApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         small_label(
                             ui,
-                            format!(
-                                "{total_entries} Ordner · {total_files} Dateien · {source_text}"
+                            fl!(
+                                "status-summary",
+                                folders = total_entries.to_string(),
+                                files = total_files.to_string(),
+                                source = source_text
                             ),
                             muted,
                         );
@@ -997,11 +1050,11 @@ impl eframe::App for PlaylistApp {
                     card_frame(dark).show(ui, |ui| {
                         ui.set_min_height(card_height);
 
-                        small_label(ui, "MUSIKORDNER", muted);
+                        small_label(ui, fl!("section-music-folders"), muted);
 
                         ui.add(
                             egui::TextEdit::singleline(&mut self.search)
-                                .hint_text("Suchen / filtern …")
+                                .hint_text(fl!("search-hint"))
                                 .desired_width(f32::INFINITY),
                         );
 
@@ -1015,8 +1068,8 @@ impl eframe::App for PlaylistApp {
                         // überlappen.
                         ui.horizontal_wrapped(|ui| {
                             if ui
-                                .button("Alle sichtbaren")
-                                .on_hover_text("Alle Ordner der aktuellen Anzeige anhaken")
+                                .button(fl!("btn-all-visible"))
+                                .on_hover_text(fl!("btn-all-visible-tooltip"))
                                 .clicked()
                             {
                                 for entry in &mut self.entries {
@@ -1024,15 +1077,15 @@ impl eframe::App for PlaylistApp {
                                 }
                             }
                             if ui
-                                .button("Keine sichtbaren")
-                                .on_hover_text("Haken der aktuellen Anzeige entfernen")
+                                .button(fl!("btn-none-visible"))
+                                .on_hover_text(fl!("btn-none-visible-tooltip"))
                                 .clicked()
                             {
                                 for entry in &mut self.entries {
                                     apply_visible_action(entry, &query, VisibleAction::None);
                                 }
                             }
-                            if ui.button("Umkehren").on_hover_text("Haken der aktuellen Anzeige umkehren").clicked() {
+                            if ui.button(fl!("btn-invert")).on_hover_text(fl!("btn-invert-tooltip")).clicked() {
                                 for entry in &mut self.entries {
                                     apply_visible_action(entry, &query, VisibleAction::Invert);
                                 }
@@ -1043,8 +1096,8 @@ impl eframe::App for PlaylistApp {
                                 // Bibliothek); ohne Quelle gilt die
                                 // definierte Bibliothek.
                                 if ui
-                                    .add_enabled(!self.loading, egui::Button::new("↻ Neu laden"))
-                                    .on_hover_text("Zuletzt eingelesenen Ordner erneut lesen")
+                                    .add_enabled(!self.loading, egui::Button::new(fl!("btn-reload")))
+                                    .on_hover_text(fl!("btn-reload-tooltip"))
                                     .clicked()
                                 {
                                     match self.scan_root.clone() {
@@ -1055,14 +1108,14 @@ impl eframe::App for PlaylistApp {
                                 // Eigener Button für die in den
                                 // Einstellungen definierte Bibliothek –
                                 // unabhängig vom letzten Drop-Ordner.
-                                let library_tooltip = format!(
-                                    "Definierte Musikbibliothek einlesen:\n{}",
-                                    self.settings.library_path.display()
+                                let library_tooltip = fl!(
+                                    "library-tooltip",
+                                    path = self.settings.library_path.display().to_string()
                                 );
                                 if ui
                                     .add_enabled(
                                         !self.loading,
-                                        egui::Button::new("Bibliothek einlesen"),
+                                        egui::Button::new(fl!("btn-library")),
                                     )
                                     .on_hover_text(library_tooltip)
                                     .clicked()
@@ -1077,7 +1130,7 @@ impl eframe::App for PlaylistApp {
                         if self.loading {
                             ui.horizontal(|ui| {
                                 ui.spinner();
-                                ui.label("Ordner wird eingelesen …");
+                                ui.label(fl!("loading-label"));
                             });
                             let source = self
                                 .scan_root
@@ -1087,31 +1140,31 @@ impl eframe::App for PlaylistApp {
                             small_label(ui, source, muted);
                         } else if self.scan_root.is_none() {
                             // Startzustand: bewusst noch nichts eingelesen.
-                            ui.label("Noch kein Ordner eingelesen.");
+                            ui.label(fl!("empty-no-scan"));
                             small_label(
                                 ui,
-                                "Musikordner in dieses Fenster ziehen –\nalternativ „Bibliothek einlesen“ anklicken.",
+                                fl!("empty-drop-hint"),
                                 muted,
                             );
                             small_label(
                                 ui,
-                                format!(
-                                    "Definierte Bibliothek: {}",
-                                    self.settings.library_path.display()
+                                fl!(
+                                    "empty-library",
+                                    path = self.settings.library_path.display().to_string()
                                 ),
                                 muted,
                             );
                         } else if self.entries.is_empty() {
-                            ui.label("Keine Musikordner gefunden.");
+                            ui.label(fl!("empty-no-music"));
                             let source = self
                                 .scan_root
                                 .as_ref()
                                 .map(|path| path.display().to_string())
                                 .unwrap_or_default();
-                            small_label(ui, format!("Im Ordner {} wurde keine Musik gefunden.", source), muted);
+                            small_label(ui, fl!("empty-no-music-detail", path = source), muted);
                         } else if visible_count == 0 {
-                            ui.label(format!("Keine Ordner für „{}“.", self.search.trim()));
-                            small_label(ui, "Suchtext ändern oder löschen.", muted);
+                            ui.label(fl!("empty-no-filter-results", query = self.search.trim().to_string()));
+                            small_label(ui, fl!("empty-filter-hint"), muted);
                         } else {
                             // Listenhöhe begrenzen: Unten müssen noch
                             // Trennlinie und Fußzeile in der Karte Platz
@@ -1135,12 +1188,12 @@ impl eframe::App for PlaylistApp {
                         let selected_files = model::count_selected_tracks(&self.entries);
                         small_label(
                             ui,
-                            format!(
-                                "{} von {} angezeigt · {} ausgewählt · {} Dateien",
-                                visible_count,
-                                model::count_nodes(&self.entries),
-                                selected_albums,
-                                selected_files
+                            fl!(
+                                "list-footer",
+                                shown = visible_count.to_string(),
+                                total = model::count_nodes(&self.entries).to_string(),
+                                selected = selected_albums.to_string(),
+                                files = selected_files.to_string()
                             ),
                             muted,
                         );
@@ -1198,7 +1251,7 @@ impl eframe::App for PlaylistApp {
                     let _ = self.persist_fields();
                 }
                 let _ = splitter_response
-                    .on_hover_text("Splitter – Breite der beiden Karten ziehen");
+                    .on_hover_text(fl!("splitter-tooltip"));
 
                 // ---- Rechts: Zwischenpfad, Zielpfad, Titel, Generieren ----
                 // Wie links: vertikale Ausrichtung in der Karte.
@@ -1218,20 +1271,20 @@ impl eframe::App for PlaylistApp {
                     card_frame(dark).show(ui, |ui| {
                         ui.set_min_height(card_height);
 
-                        small_label(ui, "ZWISCHENPFAD (OPTIONAL)", muted);
+                        small_label(ui, fl!("section-middle-path"), muted);
                         let middle_response = ui.add(
                             egui::TextEdit::singleline(&mut self.middle_path)
-                                .hint_text("z. B. Musik")
+                                .hint_text(fl!("middle-hint"))
                                 .desired_width(f32::INFINITY),
                         );
                         let middle_response = middle_response.on_hover_text(
-                            "Wird jedem relativen Pfad vorangestellt:\nzwischenpfad\\Album\\Datei.mp3\nLeer lassen für: Album\\Datei.mp3",
+                            fl!("middle-tooltip"),
                         );
                         fields_changed |= middle_response.changed();
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(
-                                    "Wird den relativen Pfaden vorangestellt – leer lassen ist möglich.",
+                                    fl!("middle-help"),
                                 )
                                 .size(11.5)
                                 .color(muted),
@@ -1242,18 +1295,18 @@ impl eframe::App for PlaylistApp {
                         ui.add_space(12.0);
 
                         // Zielpfad mit „...“-Button zum Ordner Auswählen.
-                        small_label(ui, "ZIELPFAD", muted);
+                        small_label(ui, fl!("section-target-path"), muted);
                         ui.horizontal(|ui| {
                             let width = (ui.available_width() - 44.0).max(120.0);
                             let target_response = ui.add(
                                 egui::TextEdit::singleline(&mut self.target_dir)
-                                    .hint_text("Ordner für die Playlist-Datei")
+                                    .hint_text(fl!("target-hint"))
                                     .desired_width(width),
                             );
                             fields_changed |= target_response.changed();
                             if ui
                                 .button("...")
-                                .on_hover_text("Zielordner auswählen")
+                                .on_hover_text(fl!("target-picker-tooltip"))
                                 .clicked()
                             {
                                 if let Some(folder) = pick_folder(&self.target_dir.clone()) {
@@ -1265,22 +1318,22 @@ impl eframe::App for PlaylistApp {
 
                         ui.add_space(6.0);
 
-                        small_label(ui, "PLAYLISTTITEL", muted);
+                        small_label(ui, fl!("section-playlist-title"), muted);
                         let title_response = ui.add(
                             egui::TextEdit::singleline(&mut self.playlist_title)
-                                .hint_text("Playlisttitel.m3u")
+                                .hint_text(fl!("file-placeholder"))
                                 .desired_width(f32::INFINITY),
                         );
                         let title_response = title_response.on_hover_text(
-                            "Name der .m3u-Datei. Die Endung .m3u wird automatisch ergänzt, wenn sie fehlt.",
+                            fl!("title-tooltip"),
                         );
                         fields_changed |= title_response.changed();
 
-                        small_label(ui, format!("Zieldatei: {target_preview}"), muted);
+                        small_label(ui, fl!("target-preview", path = target_preview), muted);
 
                         ui.separator();
 
-                        small_label(ui, "VORSCHAU (ANFANG DER DATEI)", muted);
+                        small_label(ui, fl!("section-preview"), muted);
 
                         // Die Vorschau darf die gesamte restliche
                         // Kartenhöhe nutzen und wächst immer bis zum
@@ -1355,7 +1408,7 @@ impl eframe::App for PlaylistApp {
                             // Mindestgröße, damit der Button als
                             // Hauptauslöser klar heraussticht.
                             let button = egui::Button::new(
-                                egui::RichText::new("Generieren").size(17.0).strong(),
+                                egui::RichText::new(fl!("btn-generate")).size(17.0).strong(),
                             )
                             .min_size(egui::vec2(185.0, 40.0))
                             .fill(accent())
@@ -1382,13 +1435,13 @@ impl eframe::App for PlaylistApp {
                     ui.add_space(12.0);
                     ui.vertical_centered(|ui| {
                         ui.label(
-                            egui::RichText::new("Ordner hier ablegen")
+                            egui::RichText::new(fl!("drop-overlay-title"))
                                 .size(18.0)
                                 .strong(),
                         );
                         small_label(
                             ui,
-                            "Der Inhalt wird nach den bekannten Regeln eingelesen.",
+                            fl!("drop-overlay-detail"),
                             muted,
                         );
                     });
@@ -1424,25 +1477,25 @@ impl PlaylistApp {
         let mut overwrite = false;
         let mut cancel = false;
 
-        egui::Window::new("Datei existiert bereits")
+        egui::Window::new(fl!("overwrite-window-title"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ctx, |ui| {
                 ui.set_width(460.0);
-                ui.label(egui::RichText::new("Die Playlist-Datei gibt es schon.").strong());
+                ui.label(egui::RichText::new(fl!("overwrite-headline")).strong());
                 ui.add_space(6.0);
-                ui.label("Soll die bestehende Datei überschrieben werden?");
+                ui.label(fl!("overwrite-question"));
                 ui.add_space(6.0);
                 ui.label(egui::RichText::new(path_text).monospace().size(11.5));
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Abbrechen").clicked() {
+                    if ui.button(fl!("btn-cancel")).clicked() {
                         cancel = true;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let overwrite_btn =
-                            egui::Button::new(egui::RichText::new("Überschreiben").strong())
+                            egui::Button::new(egui::RichText::new(fl!("btn-overwrite")).strong())
                                 .fill(accent())
                                 .stroke(Stroke::new(1.0_f32, accent()));
                         if ui.add(overwrite_btn).clicked() {
@@ -1460,7 +1513,7 @@ impl PlaylistApp {
         if cancel {
             self.pending_generate = None;
             self.set_ok(
-                "Erstellen abgebrochen – bestehende Datei wurde nicht überschrieben.".to_string(),
+                fl!("status-cancelled").to_string(),
             );
         } else if overwrite {
             if let Some(pending) = self.pending_generate.take() {
@@ -1553,14 +1606,14 @@ impl PlaylistApp {
             cancel_clicked = true;
         }
 
-        egui::Window::new("Programmeinstellungen")
+        egui::Window::new(fl!("settings-window-title"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ctx, |ui| {
                 ui.set_width(520.0);
 
-                small_label(ui, "MUSIKBIBLIOTHEK", muted);
+                small_label(ui, fl!("section-library"), muted);
                 ui.horizontal(|ui| {
                     let width = (ui.available_width() - 44.0).max(160.0);
                     ui.add(
@@ -1569,7 +1622,7 @@ impl PlaylistApp {
                     );
                     if ui
                         .button("...")
-                        .on_hover_text("Musikbibliothek auswählen")
+                        .on_hover_text(fl!("library-picker-tooltip"))
                         .clicked()
                     {
                         if let Some(folder) = pick_folder(&self.settings_draft_path.clone()) {
@@ -1579,9 +1632,9 @@ impl PlaylistApp {
                 });
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(format!(
-                            "Standard: {} – Ordner darüber werden als Liste angeboten.",
-                            model::DEFAULT_LIBRARY_PATH
+                        egui::RichText::new(fl!(
+                            "library-help",
+                            path = model::DEFAULT_LIBRARY_PATH.to_string()
                         ))
                         .size(11.5)
                         .color(muted),
@@ -1592,20 +1645,39 @@ impl PlaylistApp {
                 ui.add_space(10.0);
                 ui.separator();
 
-                small_label(ui, "DESIGN", muted);
+                small_label(ui, fl!("section-design"), muted);
                 ui.horizontal(|ui| {
-                    ui.radio_value(&mut self.settings_draft_dark, false, "☀ Hell");
-                    ui.radio_value(&mut self.settings_draft_dark, true, "☾ Dunkel");
+                    ui.radio_value(&mut self.settings_draft_dark, false, fl!("theme-light"));
+                    ui.radio_value(&mut self.settings_draft_dark, true, fl!("theme-dark"));
+                });
+
+                ui.add_space(10.0);
+                ui.separator();
+
+                small_label(ui, fl!("section-language"), muted);
+                ui.horizontal(|ui| {
+                    let selected = i18n::language_name(&self.settings_draft_language);
+                    egui::ComboBox::from_id_salt("language")
+                        .selected_text(selected)
+                        .show_ui(ui, |ui| {
+                            for (id, _) in i18n::LANGUAGES {
+                                ui.selectable_value(
+                                    &mut self.settings_draft_language,
+                                    id.to_string(),
+                                    i18n::language_name(id),
+                                );
+                            }
+                        });
                 });
 
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Abbrechen").clicked() {
+                    if ui.button(fl!("btn-cancel")).clicked() {
                         cancel_clicked = true;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .button(egui::RichText::new("Speichern").strong())
+                            .button(egui::RichText::new(fl!("btn-save")).strong())
                             .clicked()
                         {
                             save_clicked = true;
@@ -1627,11 +1699,21 @@ impl PlaylistApp {
                 PathBuf::from(self.settings_draft_path.trim().trim_matches('"').trim());
             self.dark = self.settings_draft_dark;
             self.settings.dark = self.dark;
+            let previous_language = self.settings.language.clone();
+            self.settings.language = self.settings_draft_language.clone();
+            if self.settings.language != previous_language {
+                if let Err(error) = i18n::set_language(&self.settings.language) {
+                    self.set_error(error);
+                    return;
+                }
+                self.status = fl!("status-initial");
+                self.status_error = false;
+            }
             self.settings_open = false;
             // persist_fields übernimmt Zielpfad, Zwischenpfad,
             // Playlisttitel und Fensterposition mit.
             match self.persist_fields() {
-                Ok(()) => self.set_ok("Einstellungen gespeichert.".to_string()),
+                Ok(()) => self.set_ok(fl!("status-settings-saved").to_string()),
                 Err(error) => self.set_error(error),
             }
             // Nur bei geänderter Bibliothek erneut einlesen.
@@ -1646,7 +1728,20 @@ impl PlaylistApp {
 /// zuletzt gespeicherter Geometrie öffnen, App anzeigen.
 fn main() -> eframe::Result<()> {
     // Gespeicherte Werte (Bibliothek, Design, Felder, Fenster).
-    let settings = model::load_settings();
+    let mut settings = model::load_settings();
+
+    // Sprache festlegen: gespeicherte Wahl oder – beim ersten Start –
+    // die Systemsprache (Deutsch/Englisch). Fallback ist Deutsch.
+    let language = if settings.language.trim().is_empty() {
+        i18n::detect_system_language()
+    } else {
+        settings.language.clone()
+    };
+    if let Err(error) = i18n::set_language(&language) {
+        eprintln!("Sprache {language} konnte nicht geladen werden: {error}");
+    }
+    settings.language = language;
+    let _ = model::save_settings(&settings);
 
     // Fenster-Icon aus der eingebetteten PNG erzeugen (falls das
     // Bild fehlt, einfach ohne Icon weiterlaufen).

@@ -12,6 +12,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::fl;
+
 /// Standard-Bibliothek, wenn noch nichts in den Einstellungen steht.
 pub const DEFAULT_LIBRARY_PATH: &str = r"\\kelpinas2\music";
 
@@ -45,6 +47,9 @@ pub struct Settings {
     /// Breitenverhältnis der linken Karte (0.5 = Karten halbieren).
     /// Wird mit dem Splitter zwischen den Karten eingestellt.
     pub left_ratio: f32,
+    /// Aktive Sprache als Kennung (`de-DE`, `en-US`). Leer = beim Start
+    /// aus der Systemsprache ermitteln.
+    pub language: String,
 }
 
 impl Default for Settings {
@@ -60,6 +65,7 @@ impl Default for Settings {
             window_width: None,
             window_height: None,
             left_ratio: 0.5,
+            language: String::new(),
         }
     }
 }
@@ -105,6 +111,11 @@ pub fn load_settings_at(path: &Path) -> Settings {
     if let Some(s) = value.get("playlist_title").and_then(|v| v.as_str()) {
         settings.playlist_title = s.to_string();
     }
+    if let Some(s) = value.get("language").and_then(|v| v.as_str()) {
+        if !s.trim().is_empty() {
+            settings.language = s.to_string();
+        }
+    }
     // Fenstergeometrie (optional; fehlt sie, bleibt es bei `None`
     // und das Fenster öffnet an der Standardposition).
     settings.window_x = value
@@ -146,7 +157,7 @@ pub fn save_settings_at(path: &Path, settings: &Settings) -> Result<(), String> 
     // Zielordner (z. B. `%LOCALAPPDATA%\PlaylistGenerator`) anlegen.
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
-            .map_err(|e| format!("Einstellungsordner konnte nicht erstellt werden: {e}"))?;
+            .map_err(|e| fl!("err-settings-dir", error = e.to_string()))?;
     }
     let value = serde_json::json!({
         "library_path": settings.library_path.to_string_lossy(),
@@ -154,6 +165,7 @@ pub fn save_settings_at(path: &Path, settings: &Settings) -> Result<(), String> 
         "target_dir": settings.target_dir,
         "middle_path": settings.middle_path,
         "playlist_title": settings.playlist_title,
+        "language": settings.language,
         "window_x": settings.window_x,
         "window_y": settings.window_y,
         "window_width": settings.window_width,
@@ -161,9 +173,9 @@ pub fn save_settings_at(path: &Path, settings: &Settings) -> Result<(), String> 
         "left_ratio": settings.left_ratio as f64,
     });
     let text = serde_json::to_string_pretty(&value)
-        .map_err(|e| format!("Einstellungen konnten nicht gelesen werden: {e}"))?;
+        .map_err(|e| fl!("err-settings-read", error = e.to_string()))?;
     fs::write(path, text)
-        .map_err(|e| format!("Einstellungen konnten nicht gespeichert werden: {e}"))
+        .map_err(|e| fl!("err-settings-save", error = e.to_string()))
 }
 
 pub fn save_settings(settings: &Settings) -> Result<(), String> {
@@ -582,21 +594,22 @@ pub fn scan_library(root: &Path) -> Result<Vec<FolderEntry>, String> {
     // Erst prüfen, ob die Bibliothek überhaupt erreichbar ist –
     // klare Fehlermeldungen für die Statuszeile statt leerer Liste.
     if !root.exists() {
-        return Err(format!(
-            "Musikbibliothek nicht gefunden: {}",
-            root.display()
+        return Err(fl!(
+            "err-library-not-found",
+            path = root.display().to_string()
         ));
     }
     if !root.is_dir() {
-        return Err(format!(
-            "Musikbibliothek ist kein Ordner: {}",
-            root.display()
+        return Err(fl!(
+            "err-library-not-dir",
+            path = root.display().to_string()
         ));
     }
     fs::read_dir(root).map_err(|e| {
-        format!(
-            "Musikbibliothek kann nicht gelesen werden ({}): {e}",
-            root.display()
+        fl!(
+            "err-library-unreadable",
+            path = root.display().to_string(),
+            error = e.to_string()
         )
     })?;
 
@@ -634,7 +647,7 @@ pub fn normalize_middle_path(input: &str) -> String {
 pub fn playlist_filename(title_input: &str) -> Result<String, String> {
     let trimmed = title_input.trim().trim_matches('"').trim();
     if trimmed.is_empty() {
-        return Err("Bitte einen Playlisttitel angeben.".to_string());
+        return Err(fl!("err-title-empty").to_string());
     }
     let sanitized: String = trimmed
         .chars()
@@ -648,7 +661,7 @@ pub fn playlist_filename(title_input: &str) -> Result<String, String> {
         .collect();
     let sanitized = sanitized.trim().trim_end_matches([' ', '.']).trim_end();
     if sanitized.is_empty() {
-        return Err("Der Playlisttitel enthält nur ungültige Zeichen.".to_string());
+        return Err(fl!("err-title-invalid").to_string());
     }
     let lower = sanitized.to_lowercase();
     if lower.ends_with(".m3u") || lower.ends_with(".m3u8") {
@@ -664,7 +677,7 @@ pub fn playlist_filename(title_input: &str) -> Result<String, String> {
 pub fn playlist_path(target_dir: &str, title_input: &str) -> Result<PathBuf, String> {
     let target_trimmed = target_dir.trim().trim_matches('"').trim();
     if target_trimmed.is_empty() {
-        return Err("Bitte einen Zielpfad angeben (Ordner für die Playlist).".to_string());
+        return Err(fl!("err-target-empty").to_string());
     }
     let target = PathBuf::from(target_trimmed);
     Ok(target.join(playlist_filename(title_input)?))
@@ -698,13 +711,14 @@ pub fn generate_playlist(
 /// wird ersetzt). Der Zielordner wird bei Bedarf angelegt.
 pub fn write_playlist(out_path: &Path, lines: &[String]) -> Result<(), String> {
     if lines.is_empty() {
-        return Err("Keine Dateien – bitte mindestens einen Ordner anhaken.".to_string());
+        return Err(fl!("err-no-files").to_string());
     }
     if let Some(parent) = out_path.parent() {
         fs::create_dir_all(parent).map_err(|e| {
-            format!(
-                "Zielordner konnte nicht erstellt werden ({}): {e}",
-                parent.display()
+            fl!(
+                "err-target-dir",
+                path = parent.display().to_string(),
+                error = e.to_string()
             )
         })?;
     }
@@ -713,9 +727,10 @@ pub fn write_playlist(out_path: &Path, lines: &[String]) -> Result<(), String> {
     content.push_str(&lines.join("\r\n"));
     content.push_str("\r\n");
     fs::write(out_path, content).map_err(|e| {
-        format!(
-            "Playlist konnte nicht gespeichert werden ({}): {e}",
-            out_path.display()
+        fl!(
+            "err-playlist-save",
+            path = out_path.display().to_string(),
+            error = e.to_string()
         )
     })?;
     Ok(())
@@ -1014,6 +1029,7 @@ mod tests {
         assert!(loaded.dark);
         assert_eq!(loaded.playlist_title, "");
         assert_eq!(loaded.left_ratio, 0.5);
+        assert_eq!(loaded.language, "");
 
         let settings = Settings {
             library_path: PathBuf::from(r"D:\Musik"),
@@ -1026,8 +1042,9 @@ mod tests {
             window_width: Some(1100),
             window_height: Some(750),
             left_ratio: 0.62,
+            language: "en-US".to_string(),
         };
-        save_settings_at(&path, &settings).expect("Speichern");
+        save_settings_at(&path, &settings).expect("Einstellungen speichern");
         assert_eq!(load_settings_at(&path), settings);
     }
 
